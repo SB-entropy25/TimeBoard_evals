@@ -9,7 +9,8 @@ const path = require('path');
 const out = path.join(__dirname, 'dist');
 fs.rmSync(out, { recursive: true, force: true });
 fs.mkdirSync(out);
-fs.copyFileSync(path.join(__dirname, 'index.html'), path.join(out, 'index.html'));
+for (const f of ['index.html', 'manifest.webmanifest', 'sw.js']) fs.copyFileSync(path.join(__dirname, f), path.join(out, f));
+fs.cpSync(path.join(__dirname, 'icons'), path.join(out, 'icons'), { recursive: true });
 
 const url = (process.env.SUPABASE_URL || '').trim();
 const key = (process.env.SUPABASE_PUBLISHABLE_KEY || '').trim();

@@ -2,9 +2,18 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Timeboard</title>
-<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='88'>⏱</text></svg>">
+<meta name="description" content="Track your study time with a session clock, half-hourly reminders and 15-minute check-ins.">
+<link rel="icon" type="image/png" href="icons/favicon-64.png">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="theme-color" content="#0b0d12" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#f4f5f9" media="(prefers-color-scheme: light)">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Timeboard">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <style>
 :root{
   --bg:#0b0d12; --panel:#12151d; --panel2:#191d27; --line:#252a37; --text:#e8eaf0; --muted:#8a91a6;
@@ -20,7 +29,10 @@
 *{box-sizing:border-box}
 html,body{margin:0;background:var(--bg);color:var(--text);font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
 button,input,select{font:inherit;color:inherit}
-.wrap{max-width:1180px;margin:0 auto;padding:20px 16px 60px}
+.wrap{max-width:1180px;margin:0 auto;padding:max(20px,env(safe-area-inset-top)) max(16px,env(safe-area-inset-right)) calc(60px + env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left))}
+@media (display-mode: standalone){ html,body{overscroll-behavior-y:none} }
+.ios-steps{margin:12px 0 0;padding-left:20px;line-height:1.9}
+.ios-steps b{color:var(--text)}
 header{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:18px}
 .brand{font-weight:800;font-size:20px;letter-spacing:-.02em;display:flex;align-items:center;gap:8px}
 .brand i{font-style:normal;display:grid;place-items:center;width:32px;height:32px;border-radius:10px;background:linear-gradient(135deg,var(--accent),#c084fc);color:#fff;font-size:16px}
@@ -193,6 +205,7 @@ footer{margin-top:28px;text-align:center;font-size:12px;color:var(--muted)}
     <span class="pill" id="todayPill"></span>
     <span class="pill exam hidden" id="examPill"></span>
     <span class="spacer"></span>
+    <button class="btn sm primary hidden" id="installBtn">📲 Install app</button>
     <button class="btn sm" id="syncBtn">☁ Sync</button>
     <button class="btn sm" id="notifBtn"></button>
     <button class="btn sm" id="histBtn">🗂 History</button>
@@ -357,6 +370,21 @@ footer{margin-top:28px;text-align:center;font-size:12px;color:var(--muted)}
   </form>
 </dialog>
 
+<!-- install help (iPhone / iPad) -->
+<dialog id="installDlg">
+  <div class="dlg">
+    <div class="kicker">Install</div>
+    <h3>Add Timeboard to your Home Screen</h3>
+    <ol class="ios-steps muted">
+      <li>Open this page in <b>Safari</b>.</li>
+      <li>Tap the <b>Share</b> button (square with an arrow ↑).</li>
+      <li>Scroll down and tap <b>Add to Home Screen</b>, then <b>Add</b>.</li>
+      <li>Open Timeboard from its new icon and allow notifications.</li>
+    </ol>
+    <div class="p-actions"><button class="btn primary" id="installDlgClose">Got it</button></div>
+  </div>
+</dialog>
+
 <!-- cloud sync dialog -->
 <dialog id="syncDlg"><div class="dlg" id="syncBody"></div></dialog>
 
@@ -518,8 +546,11 @@ let flashTimer = null, flashMsg = '';
 function notify(title, body){
   if (S.settings.sound) chime();
   if (canNotify() && Notification.permission === 'granted') {
-    try {
-      const n = new Notification(title, {body, tag:'timeboard', renotify:true, requireInteraction:true});
+    const opts = {body, tag:'timeboard', renotify:true, requireInteraction:true, icon:'icons/icon-192.png', badge:'icons/icon-192.png'};
+    // Phones (and installed apps) only allow notifications through the service worker.
+    if (swReg && swReg.showNotification) swReg.showNotification(title, opts).catch(() => {});
+    else try {
+      const n = new Notification(title, opts);
       n.onclick = () => { window.focus(); n.close(); };
     } catch(e) {}
   }
@@ -1427,6 +1458,24 @@ if (hasLib) {
   window.addEventListener('online', () => scheduleSync(0));
 }
 
+/* ---------- installable app (PWA) ---------- */
+var swReg = null;   // var: notify() may reference it before this block runs
+let deferredInstall = null;
+const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+if ('serviceWorker' in navigator && (location.protocol === 'https:' || ['localhost', '127.0.0.1'].includes(location.hostname))) {
+  navigator.serviceWorker.register('sw.js').then(r => { swReg = r; }).catch(() => {});
+}
+function renderInstall(){ $('#installBtn').classList.toggle('hidden', isStandalone() || !(deferredInstall || isIOS)); }
+window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); deferredInstall = e; renderInstall(); });
+window.addEventListener('appinstalled', () => { deferredInstall = null; renderInstall(); toast('📲 Installed — open Timeboard from your home screen'); });
+$('#installBtn').onclick = async () => {
+  if (deferredInstall) { deferredInstall.prompt(); try { await deferredInstall.userChoice; } catch(e) {} deferredInstall = null; renderInstall(); }
+  else if (isIOS) $('#installDlg').showModal();
+};
+$('#installDlgClose').onclick = () => $('#installDlg').close();
+renderInstall();
+
 /* ---------- scheduler ---------- */
 let ticks = 0, lastDay = sod(Date.now());
 function tick(){
@@ -1446,6 +1495,14 @@ function tick(){
 }
 
 renderAll();
+// Home-screen shortcuts: /?start=study and /?open=history
+(() => {
+  const qp = new URLSearchParams(location.search);
+  const start = qp.get('start'), open = qp.get('open');
+  if (start || open || qp.has('source')) history.replaceState(null, '', location.pathname);
+  if (start && !S.active && S.cats.some(c => c.id === start)) startSession(start, '');
+  if (open === 'history') setTimeout(openHistory, 50);
+})();
 setInterval(tick, 1000);
 tick();
 })();
