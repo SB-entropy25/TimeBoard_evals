@@ -14,7 +14,14 @@ A single-page time tracker for exam prep: run a session clock, get a check-in ev
 ## Setup (cloud sync)
 Copy `config.example.js` to `config.js` and fill in your Supabase project URL and anon key. `config.js` is git-ignored, so your keys never get committed. Without it the app still works, saving only in the browser.
 
-## Run
+## Deploy (Vercel)
+In Vercel → Project → Settings → Environment Variables, add:
+- `SUPABASE_URL` = `https://<project-ref>.supabase.co`
+- `SUPABASE_PUBLISHABLE_KEY` = the `sb_publishable_...` key (never a secret key; the build refuses one)
+
+`vercel.json` runs `build-config.js`, which writes `config.js` into the build output, so the key stays out of git. Redeploy after changing the variables.
+
+## Run locally
 Double-click `Start Timeboard.bat` (needs Python), or:
 
 ```

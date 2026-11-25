@@ -139,6 +139,29 @@ input:focus,select:focus{border-color:var(--accent)}
 
 /* dialogs */
 dialog{border:1px solid var(--line);background:var(--panel);color:var(--text);border-radius:20px;padding:0;width:min(560px,calc(100vw - 32px));box-shadow:var(--shadow)}
+dialog.wide{width:min(1060px,calc(100vw - 32px));max-height:calc(100vh - 32px)}
+.e-actions{display:flex;gap:10px;align-items:center;margin-top:6px}
+.hfilters{display:flex;gap:10px;flex-wrap:wrap;margin:16px 0 10px}
+.hfilters label{display:grid;gap:4px;font-size:12px;color:var(--muted)}
+.hstats{grid-template-columns:repeat(4,1fr);margin:14px 0 10px}
+@media (max-width:700px){.hstats{grid-template-columns:1fr 1fr}}
+.hchips .chip{font-size:13px;padding:5px 10px}
+.hchips .chip b{font-variant-numeric:tabular-nums}
+.hbulk{position:sticky;top:-22px;z-index:2;background:var(--panel);padding:10px 0;border-bottom:1px solid var(--line)}
+.hbulk select{padding:5px 8px;font-size:13px}
+.hday{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:14px 4px 6px;font-weight:700;font-size:13px;border-bottom:1px solid var(--line)}
+.hday label{display:flex;gap:8px;align-items:center;cursor:pointer}
+.hday span{color:var(--muted);font-weight:500;font-variant-numeric:tabular-nums}
+.hrow{display:grid;grid-template-columns:24px 150px 1fr 72px 64px;gap:10px;align-items:center;padding:7px 4px;border-bottom:1px solid var(--line);font-size:14px}
+.hrow:hover{background:var(--panel2)}
+.hrow.sel{background:color-mix(in srgb,var(--accent) 13%,transparent)}
+.hrow .tm{font-variant-numeric:tabular-nums;color:var(--muted);font-size:13px}
+.hrow .what{display:flex;align-items:center;gap:8px;min-width:0}
+.hrow .what .l{color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.hrow .d{font-weight:600;text-align:right;font-variant-numeric:tabular-nums}
+.hrow .acts{display:flex;justify-content:flex-end}
+@media (max-width:640px){.hrow{grid-template-columns:24px 1fr auto auto}.hrow .tm{grid-column:2/-1;order:-1}}
+.empty{padding:30px 0;text-align:center;color:var(--muted)}
 dialog::backdrop{background:rgba(5,7,12,.6);backdrop-filter:blur(3px)}
 .dlg{padding:22px}
 .dlg h3{margin:4px 0 6px;font-size:22px}
@@ -172,6 +195,7 @@ footer{margin-top:28px;text-align:center;font-size:12px;color:var(--muted)}
     <span class="spacer"></span>
     <button class="btn sm" id="syncBtn">☁ Sync</button>
     <button class="btn sm" id="notifBtn"></button>
+    <button class="btn sm" id="histBtn">🗂 History</button>
     <button class="btn sm" id="settingsBtn">⚙ Settings</button>
   </header>
 
@@ -230,12 +254,13 @@ footer{margin-top:28px;text-align:center;font-size:12px;color:var(--muted)}
   <section class="card" style="margin-top:16px">
     <h2>Log <span class="spacer"></span>
       <button class="btn sm" id="addEntry">+ Add entry</button>
+      <button class="btn sm" id="openHist">🗂 Full history</button>
       <button class="btn sm" id="exportCsv">Export CSV</button>
     </h2>
     <div class="log" id="log"></div>
   </section>
 
-  <footer>Data is saved in this browser and, once you sign in via ☁ Sync, backed up to your Supabase project. Keep this tab open — pin it — so reminders keep firing. <span class="kbd">S</span> start/stop · <span class="kbd">L</span> log check-in</footer>
+  <footer>Data is saved in this browser and, once you sign in via ☁ Sync, backed up to your Supabase project. Keep this tab open — pin it — so reminders keep firing. <span class="kbd">S</span> start/stop · <span class="kbd">L</span> log check-in · <span class="kbd">H</span> history</footer>
 </div>
 
 <datalist id="labels"></datalist>
@@ -251,13 +276,52 @@ footer{margin-top:28px;text-align:center;font-size:12px;color:var(--muted)}
     <label>Details<input id="eLabel" list="labels" placeholder="optional"></label>
     <div class="two">
       <label>Start<input type="datetime-local" id="eStart" required></label>
-      <label>End<input type="datetime-local" id="eEnd" required></label>
+      <label id="eEndWrap">End<input type="datetime-local" id="eEnd" required></label>
     </div>
-    <div class="p-actions">
+    <div class="small muted" id="eInfo"></div>
+    <details id="eSplitBox" class="small">
+      <summary style="cursor:pointer;color:var(--accent)">✂ Split into two entries</summary>
+      <div class="row" style="margin-top:8px;align-items:flex-end">
+        <label style="flex:1">Split at<input type="datetime-local" id="eSplit"></label>
+        <button class="btn sm" value="split">Split</button>
+      </div>
+    </details>
+    <div class="e-actions">
+      <button class="btn danger" value="delete" id="eDel" formnovalidate>🗑 Delete</button>
+      <span class="spacer"></span>
       <button class="btn" value="cancel" formnovalidate>Cancel</button>
       <button class="btn primary" value="save" id="eSave">Save</button>
     </div>
   </form>
+</dialog>
+
+<!-- history manager -->
+<dialog id="histDlg" class="wide">
+  <div class="dlg">
+    <div class="row">
+      <h3 style="margin:0">🗂 History</h3>
+      <span class="spacer"></span>
+      <button class="btn sm" id="hAdd">+ Add entry</button>
+      <button class="btn sm" id="hCsv">Export these (CSV)</button>
+      <button class="icon" id="hClose" title="Close (Esc)">✕</button>
+    </div>
+    <div class="hfilters">
+      <label>From<input type="date" id="hFrom"></label>
+      <label>To<input type="date" id="hTo"></label>
+      <label>Activity<select id="hCat"></select></label>
+      <label class="grow">Search details<input id="hQ" placeholder="e.g. DBMS, club meeting"></label>
+    </div>
+    <div class="row small">
+      <span class="muted">Range:</span>
+      <button class="btn sm" data-range="1">Today</button>
+      <button class="btn sm" data-range="7">7 days</button>
+      <button class="btn sm" data-range="30">30 days</button>
+      <button class="btn sm" data-range="all">All time</button>
+    </div>
+    <div id="hSum"></div>
+    <div class="hbulk" id="hBulk"></div>
+    <div id="hList"></div>
+  </div>
 </dialog>
 
 <!-- settings dialog -->
@@ -309,6 +373,8 @@ const DEFAULT_CATS = [
   {id:'pyq',      name:'PYQs / Practice', color:'#a855f7', prod:true},
   {id:'revision', name:'Revision',        color:'#14b8a6', prod:true},
   {id:'class',    name:'Class / Lecture', color:'#0ea5e9', prod:true},
+  {id:'assign',   name:'Assignments / Labs', color:'#3b82f6', prod:true},
+  {id:'club',     name:'Club work',       color:'#ec4899'},
   {id:'break',    name:'Break',           color:'#f59e0b'},
   {id:'meal',     name:'Meal',            color:'#f97316'},
   {id:'exercise', name:'Exercise / Walk', color:'#22c55e'},
@@ -343,6 +409,16 @@ function load(){
   return fresh();
 }
 let S = load();
+// One-time upgrade: add activities introduced after the first release (Club work, Assignments / Labs).
+function ensureCats(){
+  if ((S.settings.catsV || 1) >= 2) return false;
+  const add = DEFAULT_CATS.filter(c => (c.id === 'assign' || c.id === 'club') && !S.cats.some(x => x.id === c.id)).map(c => ({...c}));
+  const bi = S.cats.findIndex(c => c.id === 'break');
+  S.cats.splice(bi < 0 ? S.cats.length : bi, 0, ...add);
+  S.settings.catsV = 2;
+  return true;
+}
+if (ensureCats()) try { localStorage.setItem(KEY, JSON.stringify(S)); } catch(e) {}
 function persist(){ try { localStorage.setItem(KEY, JSON.stringify(S)); } catch(e) {} }
 function save(){ persist(); onLocalSave(); }
 
@@ -645,7 +721,7 @@ function renderNow(){
         <button class="btn danger big" id="btnStop">■ Stop</button>
         <button class="btn big" id="btnSwitch">⇄ Switch</button>
         <span class="spacer"></span>
-        <button class="link small" id="btnEditStart">Fix start time</button>
+        <button class="link small" id="btnEditStart">✎ Edit activity / start time</button>
       </div>
       <div id="switchBox" class="hidden" style="margin-top:16px">
         <input id="swLabel" list="labels" placeholder="Details for the new activity (optional)" style="width:100%">
@@ -654,14 +730,7 @@ function renderNow(){
     $('#btnStop').onclick = () => stopSession();
     $('#btnSwitch').onclick = () => { $('#switchBox').classList.toggle('hidden'); $('#swLabel').focus(); };
     bindChips($('#swChips'), id => startSession(id, $('#swLabel').value));
-    $('#btnEditStart').onclick = () => {
-      const v = prompt('Started at (HH:MM, 24h):', new Date(a.start).toTimeString().slice(0,5));
-      if (!v || !/^\d{1,2}:\d{2}$/.test(v.trim())) return;
-      const [h,m] = v.trim().split(':').map(Number), d = new Date();
-      let ts = new Date(d.getFullYear(), d.getMonth(), d.getDate(), h, m).getTime();
-      if (ts > Date.now()) ts = addDays(ts, -1);
-      S.active.start = ts; save(); renderAll();
-    };
+    $('#btnEditStart').onclick = () => openEdit('__active');
   } else {
     const prevLabel = $('#startLabel') ? $('#startLabel').value : '';
     el.className = 'card'; el.style.removeProperty('--cc');
@@ -792,7 +861,7 @@ function renderLog(st){
       <div class="tm">${fmtTime(it.s)} – ${it.live ? 'now' : fmtTime(it.e2)}</div>
       <div class="what"><span class="dot" style="--c:${esc(c.color)}"></span><b>${esc(c.name)}</b>${it.label ? `<span class="l">· ${esc(it.label)}</span>` : ''} ${badge}</div>
       <div class="d">${fmtDur(it.e2 - it.s)}</div>
-      <div class="acts">${it.live ? '' : `<button class="icon" data-edit="${it.id}" title="Edit">✎</button><button class="icon" data-del="${it.id}" title="Delete">🗑</button>`}</div>
+      <div class="acts">${it.live ? `<button class="icon" data-edit="__active" title="Edit running clock">✎</button>` : `<button class="icon" data-edit="${it.id}" title="Edit">✎</button><button class="icon" data-del="${it.id}" title="Delete">🗑</button>`}</div>
     </div>`;
     prevStart = it.s;
   }
@@ -824,55 +893,234 @@ function renderDay(){
   const st = dayStats(viewDay);
   renderSummary(st); renderTimeline(st); renderBreakdown(st); renderLog(st);
 }
-function renderAll(){ renderHeader(); renderNow(); renderDay(); renderWeek(); renderNotif(); renderSync(); }
+function renderAll(){
+  renderHeader(); renderNow(); renderDay(); renderWeek(); renderNotif(); renderSync();
+  if ($('#histDlg').open) renderHistory();
+}
 
 /* ---------- edit entries ---------- */
-let editingId = null;
+let editingId = null, editOrig = {};
+// Keep exact original timestamps (with seconds) unless the user actually changed the field.
+const readDT = (el, orig) => (orig != null && el.value === toLocalInput(orig)) ? orig : new Date(el.value).getTime();
 function openEdit(id){
-  const e = id ? S.entries.find(x => x.id === id) : null;
-  editingId = id || null;
+  const live = id === '__active' && !!S.active;
+  const e = live ? null : (id ? S.entries.find(x => x.id === id) : null);
+  editingId = live ? '__active' : (e ? e.id : null);
   const now = Date.now();
-  const base = viewDay === sod(now) ? now : addDays(viewDay, 0) + 12*3600000;
-  $('#editTitle').textContent = e ? 'Edit entry' : 'Add entry';
+  const base = viewDay === sod(now) ? now : viewDay + 12*3600000;
+  const src = live ? {cat:S.active.cat, label:S.active.label, start:S.active.start, end:now} : e || {cat:startSel, label:'', start:base - 60*MIN, end:base};
+  editOrig = live || e ? {start:src.start, end:src.end} : {};
+  $('#editTitle').textContent = live ? 'Edit running clock' : e ? 'Edit entry' : 'Add entry';
   $('#eCat').innerHTML = S.cats.map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('');
-  $('#eCat').value = e ? e.cat : startSel;
-  $('#eLabel').value = e ? e.label : '';
-  $('#eStart').value = toLocalInput(e ? e.start : base - 60*MIN);
-  $('#eEnd').value = toLocalInput(e ? e.end : base);
+  $('#eCat').value = src.cat;
+  $('#eLabel').value = src.label || '';
+  $('#eStart').value = toLocalInput(src.start);
+  $('#eEnd').value = toLocalInput(src.end);
+  $('#eEnd').required = !live;
+  $('#eEndWrap').classList.toggle('hidden', live);
+  $('#eSplitBox').classList.toggle('hidden', !e); $('#eSplitBox').open = false;
+  $('#eSplit').value = e ? toLocalInput(e.start + (e.end - e.start)/2) : '';
+  $('#eDel').classList.toggle('hidden', !e);
+  updateEditInfo();
   $('#editDlg').showModal();
 }
+function updateEditInfo(){
+  const live = editingId === '__active';
+  const s = readDT($('#eStart'), editOrig.start), en = live ? Date.now() : readDT($('#eEnd'), editOrig.end);
+  const info = $('#eInfo');
+  if (!(en > s)) { info.innerHTML = '<span style="color:var(--bad)">⚠ End must be after start</span>'; return; }
+  const ov = S.entries.filter(x => x.id !== editingId && x.start < en && x.end > s);
+  info.innerHTML = `${live ? 'Running for' : 'Duration'} <b style="color:var(--text)">${fmtDur(en - s)}</b>` +
+    (ov.length ? ` · <span style="color:var(--warn)">⚠ overlaps ${ov.map(x => `${esc(cat(x.cat).name)} ${fmtTime(x.start)}–${fmtTime(x.end)}`).slice(0,3).join(', ')}${ov.length > 3 ? '…' : ''}</span>` : '');
+}
+['#eStart', '#eEnd'].forEach(s => $(s).addEventListener('input', updateEditInfo));
 $('#editDlg').addEventListener('close', () => {
-  if ($('#editDlg').returnValue !== 'save') return;
-  const s = new Date($('#eStart').value).getTime(), en = new Date($('#eEnd').value).getTime();
-  if (!(en > s)) { toast('End must be after start'); return; }
-  if (editingId) {
-    const e = S.entries.find(x => x.id === editingId);
-    Object.assign(e, {cat: $('#eCat').value, label: $('#eLabel').value.trim(), start: s, end: Math.min(en, Date.now())});
-    S.entries.sort((a,b) => a.start - b.start);
-  } else {
-    addEntry($('#eCat').value, $('#eLabel').value, s, Math.min(en, Date.now()), 'manual');
+  const rv = $('#editDlg').returnValue;
+  if (rv === 'delete' && editingId && editingId !== '__active') { deleteEntries([editingId]); return; }
+  if (rv !== 'save' && rv !== 'split') return;
+  const c = $('#eCat').value, label = $('#eLabel').value.trim();
+  const s = readDT($('#eStart'), editOrig.start);
+  if (editingId === '__active') {
+    if (!S.active) return;
+    Object.assign(S.active, {cat:c, label, start: Math.min(s, Date.now())});
+    rememberLabel(label); save(); renderAll(); toast('Running clock updated');
+    return;
   }
-  rememberLabel($('#eLabel').value);
-  save(); renderAll(); toast('Saved');
+  const en = Math.min(readDT($('#eEnd'), editOrig.end), Date.now());
+  if (!(en > s)) { toast('End must be after start'); return; }
+  let e;
+  if (editingId) { e = S.entries.find(x => x.id === editingId); if (!e) return; Object.assign(e, {cat:c, label, start:s, end:en}); }
+  else addEntry(c, label, s, en, 'manual');
+  let msg = 'Saved';
+  if (rv === 'split' && e) {
+    const t = new Date($('#eSplit').value).getTime();
+    if (t > e.start && t < e.end) {
+      S.entries.push({id:uid(), cat:e.cat, label:e.label, start:t, end:e.end, src:e.src});
+      e.end = t; msg = `Split at ${fmtTime(t)}`;
+    } else msg = 'Saved — split time must be inside the entry, so it was not split';
+  }
+  S.entries.sort((a,b) => a.start - b.start);
+  rememberLabel(label); save(); renderAll(); toast(msg);
 });
+function deleteEntries(ids){
+  const set = new Set(ids), removed = S.entries.filter(e => set.has(e.id));
+  if (!removed.length) return;
+  S.entries = S.entries.filter(e => !set.has(e.id));
+  ids.forEach(id => hSel.delete(id));
+  save(); renderAll(); toastUndo(removed);
+}
 $('#log').addEventListener('click', e => {
   const ed = e.target.closest('[data-edit]'), del = e.target.closest('[data-del]');
   if (ed) openEdit(ed.dataset.edit);
-  if (del) {
-    const i = S.entries.findIndex(x => x.id === del.dataset.del); if (i < 0) return;
-    const [rm] = S.entries.splice(i, 1); save(); renderAll();
-    toastUndo(rm);
+  if (del) deleteEntries([del.dataset.del]);
+});
+function toastUndo(removed){
+  const t = $('#toast');
+  t.innerHTML = `${removed.length > 1 ? removed.length + ' entries' : 'Entry'} deleted · <u style="cursor:pointer">Undo</u>`; t.style.pointerEvents = 'auto';
+  t.classList.add('show'); clearTimeout(toast._t);
+  t.querySelector('u').onclick = () => {
+    const have = new Set(S.entries.map(e => e.id));
+    S.entries.push(...removed.filter(r => !have.has(r.id))); S.entries.sort((a,b) => a.start - b.start);
+    save(); renderAll(); t.classList.remove('show'); t.style.pointerEvents = 'none';
+  };
+  toast._t = setTimeout(() => { t.classList.remove('show'); t.style.pointerEvents = 'none'; }, 6000);
+}
+$('#tl').addEventListener('click', e => { const s = e.target.closest('.seg'); if (s) openEdit(s.dataset.id); });
+$('#addEntry').onclick = () => openEdit(null);
+
+/* ---------- history manager: browse, filter, bulk-edit everything ---------- */
+const hSel = new Set();
+const dateVal = ts => { const d = new Date(ts); return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`; };
+const parseDate = v => { if (!v) return null; const [y,m,d] = v.split('-').map(Number); return new Date(y, m-1, d).getTime(); };
+function histRange(days){
+  const t = sod(Date.now());
+  $('#hTo').value = days === 'all' ? '' : dateVal(t);
+  $('#hFrom').value = days === 'all' ? '' : dateVal(addDays(t, -(days - 1)));
+  hSel.clear(); renderHistory();
+}
+function histList(){
+  const f = parseDate($('#hFrom').value), tD = parseDate($('#hTo').value);
+  const from = f == null ? -Infinity : f, to = tD == null ? Infinity : addDays(tD, 1);
+  const cf = $('#hCat').value || 'all', q = $('#hQ').value.trim().toLowerCase();
+  return S.entries.filter(e => {
+    if (!(e.end > from && e.start < to)) return false;
+    const c = cat(e.cat);
+    if (cf === 'focus' ? !c.prod : cf === 'waste' ? !c.waste : (cf !== 'all' && e.cat !== cf)) return false;
+    return !q || (e.label || '').toLowerCase().includes(q) || c.name.toLowerCase().includes(q);
+  }).sort((a,b) => b.start - a.start);
+}
+function openHistory(){
+  if (!$('#hFrom').value && !$('#hTo').value && !openHistory.done) { openHistory.done = true; histRange(7); }
+  hSel.clear(); renderHistory();
+  if (!$('#histDlg').open) $('#histDlg').showModal();
+}
+function renderHistory(){
+  const sel = $('#hCat'), cur = sel.value || 'all';
+  sel.innerHTML = `<option value="all">All activities</option><option value="focus">★ Focus only</option><option value="waste">⚠ Distractions only</option>` +
+    S.cats.map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('');
+  sel.value = [...sel.options].some(o => o.value === cur) ? cur : 'all';
+  const list = histList(), byId = new Map(list.map(e => [e.id, e]));
+  for (const id of [...hSel]) if (!byId.has(id)) hSel.delete(id);
+
+  // summary
+  let tot = 0, foc = 0; const by = {}, days = new Set();
+  for (const e of list) { const ms = e.end - e.start; tot += ms; if (cat(e.cat).prod) foc += ms; by[e.cat] = (by[e.cat] || 0) + ms; days.add(sod(e.start)); }
+  $('#hSum').innerHTML = `
+    <div class="stats hstats">
+      <div class="stat"><div class="k">Entries</div><div class="v">${list.length}</div></div>
+      <div class="stat"><div class="k">Time logged</div><div class="v">${fmtDur(tot)}</div></div>
+      <div class="stat"><div class="k">Focus time</div><div class="v">${fmtDur(foc)}</div></div>
+      <div class="stat"><div class="k">Avg focus / active day</div><div class="v">${days.size ? fmtDur(foc / days.size) : '—'}</div></div>
+    </div>
+    <div class="chips hchips" style="margin:0 0 4px">${Object.entries(by).sort((a,b) => b[1] - a[1]).map(([id, ms]) =>
+      `<button type="button" class="chip${cur === id ? ' on' : ''}" data-fcat="${esc(id)}" style="--c:${esc(cat(id).color)}" title="Show only ${esc(cat(id).name)}"><span class="dot"></span>${esc(cat(id).name)} <b>${fmtDur(ms)}</b></button>`).join('')}</div>`;
+
+  // bulk bar
+  const selected = [...hSel].map(id => byId.get(id)).filter(Boolean);
+  const selTot = selected.reduce((a, e) => a + e.end - e.start, 0);
+  const sameCat = selected.length > 1 && selected.every(e => e.cat === selected[0].cat);
+  const allSel = list.length > 0 && selected.length === list.length;
+  $('#hBulk').innerHTML = `<div class="row small">
+    <button class="btn sm" id="hSelAll" ${list.length ? '' : 'disabled'}>${allSel ? 'Unselect all' : `Select all (${list.length})`}</button>
+    ${selected.length ? `
+      <b>${selected.length} selected · ${fmtDur(selTot)}</b>
+      <span class="spacer"></span>
+      <select id="hBulkCat">${S.cats.map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('')}</select>
+      <button class="btn sm" id="hBulkApply">Change activity</button>
+      <button class="btn sm" id="hMerge" ${sameCat ? '' : 'disabled title="Select 2+ entries of the same activity"'}>Merge</button>
+      <button class="btn sm danger" id="hBulkDel">Delete</button>
+      <button class="link" id="hClear">Clear</button>`
+    : '<span class="muted">Tick entries to change their activity, merge or delete them in bulk. Click a row to edit it.</span>'}
+  </div>`;
+
+  // grouped list
+  if (!list.length) { $('#hList').innerHTML = '<div class="empty">No entries match these filters.</div>'; return; }
+  const MAX = 600, shown = list.slice(0, MAX);
+  const dayTot = {};
+  for (const e of list) { const d = sod(e.start); dayTot[d] = dayTot[d] || {t:0, f:0, ids:[]}; dayTot[d].t += e.end - e.start; if (cat(e.cat).prod) dayTot[d].f += e.end - e.start; dayTot[d].ids.push(e.id); }
+  let html = '', curDay = null;
+  for (const e of shown) {
+    const d = sod(e.start);
+    if (d !== curDay) {
+      curDay = d; const dt = dayTot[d], all = dt.ids.every(id => hSel.has(id));
+      const label = new Date(d).toLocaleDateString([], {weekday:'short', day:'numeric', month:'short', year: new Date(d).getFullYear() !== new Date().getFullYear() ? 'numeric' : undefined});
+      html += `<div class="hday"><label><input type="checkbox" data-day="${d}" ${all ? 'checked' : ''}>${esc(fmtDay(d) === label ? label : fmtDay(d) + ' · ' + label)}</label><span>${fmtDur(dt.t)} logged · ${fmtDur(dt.f)} focus</span></div>`;
+    }
+    const c = cat(e.cat), on = hSel.has(e.id);
+    html += `<div class="hrow${on ? ' sel' : ''}" data-row="${e.id}">
+      <input type="checkbox" data-id="${e.id}" ${on ? 'checked' : ''}>
+      <div class="tm">${fmtTime(e.start)} – ${fmtTime(e.end)}${sod(e.end - 1) !== d ? ' <span class="badge">+1d</span>' : ''}</div>
+      <div class="what"><span class="dot" style="--c:${esc(c.color)}"></span><b>${esc(c.name)}</b>${e.label ? `<span class="l">· ${esc(e.label)}</span>` : ''}${e.src === 'checkin' ? ' <span class="badge">check-in</span>' : e.src === 'manual' ? ' <span class="badge">manual</span>' : ''}</div>
+      <div class="d">${fmtDur(e.end - e.start)}</div>
+      <div class="acts"><button class="icon" data-hedit="${e.id}" title="Edit">✎</button><button class="icon" data-hdel="${e.id}" title="Delete">🗑</button></div>
+    </div>`;
+  }
+  if (list.length > MAX) html += `<div class="empty">Showing the latest ${MAX} of ${list.length} entries — narrow the date range to see older ones.</div>`;
+  $('#hList').innerHTML = html;
+}
+$('#hList').addEventListener('change', e => {
+  const t = e.target;
+  if (t.dataset.id) t.checked ? hSel.add(t.dataset.id) : hSel.delete(t.dataset.id);
+  if (t.dataset.day) { const d = +t.dataset.day; histList().filter(x => sod(x.start) === d).forEach(x => t.checked ? hSel.add(x.id) : hSel.delete(x.id)); }
+  renderHistory();
+});
+$('#hList').addEventListener('click', e => {
+  const ed = e.target.closest('[data-hedit]'), del = e.target.closest('[data-hdel]'), row = e.target.closest('[data-row]');
+  if (ed) return openEdit(ed.dataset.hedit);
+  if (del) return deleteEntries([del.dataset.hdel]);
+  if (row && !e.target.closest('input,button')) openEdit(row.dataset.row);
+});
+$('#hSum').addEventListener('click', e => { const ch = e.target.closest('[data-fcat]'); if (!ch) return; const v = ch.dataset.fcat; $('#hCat').value = $('#hCat').value === v ? 'all' : v; hSel.clear(); renderHistory(); });
+$('#hBulk').addEventListener('click', e => {
+  const id = e.target.id, list = histList(), ids = [...hSel];
+  if (id === 'hSelAll') { const all = list.length && list.every(x => hSel.has(x.id)); hSel.clear(); if (!all) list.forEach(x => hSel.add(x.id)); renderHistory(); }
+  if (id === 'hClear') { hSel.clear(); renderHistory(); }
+  if (id === 'hBulkDel') { if (confirm(`Delete ${ids.length} entr${ids.length > 1 ? 'ies' : 'y'}? (You can undo right after.)`)) deleteEntries(ids); }
+  if (id === 'hBulkApply') {
+    const to = $('#hBulkCat').value;
+    S.entries.forEach(x => { if (hSel.has(x.id)) x.cat = to; });
+    save(); renderAll(); toast(`${ids.length} entr${ids.length > 1 ? 'ies' : 'y'} → ${cat(to).name}`);
+  }
+  if (id === 'hMerge') {
+    const sel = S.entries.filter(x => hSel.has(x.id)).sort((a,b) => a.start - b.start);
+    if (sel.length < 2) return;
+    const start = sel[0].start, end = Math.max(...sel.map(x => x.end));
+    const covered = sel.reduce((a, x) => a + (x.end - x.start), 0), gap = (end - start) - covered;
+    if (gap > 10*MIN && !confirm(`These entries have ${fmtDur(gap)} of gaps between them. Merging will count that time too. Continue?`)) return;
+    const labels = [...new Set(sel.map(x => x.label).filter(Boolean))].join(' · ');
+    const merged = {id:uid(), cat:sel[0].cat, label:labels, start, end, src:'manual'};
+    S.entries = S.entries.filter(x => !hSel.has(x.id)); S.entries.push(merged); S.entries.sort((a,b) => a.start - b.start);
+    hSel.clear(); hSel.add(merged.id);
+    save(); renderAll(); toast(`Merged ${sel.length} entries into ${fmtDur(end - start)}`);
   }
 });
-function toastUndo(rm){
-  const t = $('#toast');
-  t.innerHTML = `Entry deleted · <u style="cursor:pointer">Undo</u>`; t.style.pointerEvents = 'auto';
-  t.classList.add('show'); clearTimeout(toast._t);
-  t.querySelector('u').onclick = () => { S.entries.push(rm); S.entries.sort((a,b) => a.start - b.start); save(); renderAll(); t.classList.remove('show'); };
-  toast._t = setTimeout(() => { t.classList.remove('show'); t.style.pointerEvents = 'none'; }, 5000);
-}
-$('#tl').addEventListener('click', e => { const s = e.target.closest('.seg'); if (s && s.dataset.id !== '__active') openEdit(s.dataset.id); });
-$('#addEntry').onclick = () => openEdit(null);
+['#hFrom', '#hTo', '#hCat', '#hQ'].forEach(s => $(s).addEventListener('input', () => { hSel.clear(); renderHistory(); }));
+document.querySelectorAll('[data-range]').forEach(b => b.onclick = () => histRange(b.dataset.range === 'all' ? 'all' : +b.dataset.range));
+$('#hClose').onclick = () => $('#histDlg').close();
+$('#hAdd').onclick = () => openEdit(null);
+$('#hCsv').onclick = () => exportCsv(histList().slice().reverse(), `timeboard-history-${stamp()}.csv`);
+$('#histBtn').onclick = openHistory;
+$('#openHist').onclick = openHistory;
 
 /* ---------- settings ---------- */
 let draftCats = [];
@@ -940,16 +1188,17 @@ $('#impJson').onchange = e => {
   }).catch(() => toast('That file is not a valid backup'));
   e.target.value = '';
 };
-$('#exportCsv').onclick = () => {
-  const q = v => `"${String(v).replace(/"/g,'""')}"`;
+function exportCsv(list, name){
+  const q = v => `"${String(v ?? '').replace(/"/g,'""')}"`;
   const rows = [['date','start','end','minutes','activity','focus','details','source']];
-  for (const e of S.entries) {
+  for (const e of list) {
     const d = new Date(e.start), c = cat(e.cat);
     rows.push([d.toLocaleDateString('en-CA'), toLocalInput(e.start).slice(11), toLocalInput(e.end).slice(11),
       Math.round((e.end - e.start)/MIN), c.name, c.prod ? 'yes' : 'no', e.label, e.src]);
   }
-  download(`timeboard-${stamp()}.csv`, rows.map(r => r.map(q).join(',')).join('\n'), 'text/csv');
-};
+  download(name, rows.map(r => r.map(q).join(',')).join('\n'), 'text/csv');
+}
+$('#exportCsv').onclick = () => exportCsv(S.entries, `timeboard-${stamp()}.csv`);
 
 /* ---------- misc wiring ---------- */
 $('#notifBtn').onclick = () => {
@@ -966,6 +1215,7 @@ document.addEventListener('keydown', e => {
   if (e.target.closest('input,select,textarea') || document.querySelector('dialog[open]') || e.ctrlKey || e.metaKey || e.altKey) return;
   if (e.key === 's' || e.key === 'S') { e.preventDefault(); S.active ? stopSession() : startSession(startSel, $('#startLabel') ? $('#startLabel').value : ''); }
   if ((e.key === 'l' || e.key === 'L') && !S.active) { e.preventDefault(); showPrompt('idle', true); }
+  if (e.key === 'h' || e.key === 'H') { e.preventDefault(); openHistory(); }
 });
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { stopFlash(); renderAll(); } });
 window.addEventListener('storage', e => { if (e.key === KEY) { S = load(); renderAll(); } });
@@ -1033,13 +1283,14 @@ async function sync(){
     const remoteNewer = remote && remote.ts > (M.stateTs || 0);
     if (remoteNewer && (!M.stateTs || !localDirty || remote.ts > (M.localTs || 0))) {
       const hadActive = !!S.active;
-      S.settings = {...S.settings, ...(remote.settings || {})};
+      S.settings = {...S.settings, ...(remote.settings || {}), catsV: (remote.settings || {}).catsV};
       if (Array.isArray(remote.cats) && remote.cats.length) S.cats = remote.cats;
       S.labels = remote.labels || S.labels;
       S.active = remote.active || null;
       if (hadActive && !S.active) { S.idle.pendingSince = Date.now(); S.idle.nextCheck = Date.now() + S.settings.idlePing*MIN; }
       const str = JSON.stringify(sharedState());
       M.stateHash = M.localStr = str; M.stateTs = remote.ts;
+      if (ensureCats()) { M.localStr = JSON.stringify(sharedState()); M.localTs = Date.now(); syncQueued = true; }   // push the upgrade back
       persist(); changed = true;
     } else if (localDirty || !remote) {
       const ts = Math.max(M.localTs || Date.now(), (remote && remote.ts || 0) + 1);
