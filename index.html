@@ -57,6 +57,8 @@ header{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:18p
 .card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:20px;min-width:0}
 .card h2{font-size:13px;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin:0 0 14px;font-weight:700;display:flex;align-items:center;gap:8px}
 .card h2 .spacer{flex:1}
+.card h2{flex-wrap:wrap;row-gap:8px}
+.daynav{flex-wrap:wrap}
 .muted{color:var(--muted)}
 .small{font-size:13px}
 .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
@@ -110,6 +112,42 @@ input:focus,select:focus{border-color:var(--accent)}
 .ticks span{position:absolute;transform:translateX(-50%)}
 .legend{display:flex;flex-wrap:wrap;gap:12px;margin-top:10px;font-size:12px;color:var(--muted)}
 .legend span{display:inline-flex;align-items:center;gap:6px}
+
+/* tasks & notes */
+.taskadd{display:flex;gap:8px;margin-bottom:12px}
+.tprog{height:5px;background:var(--panel2);border-radius:99px;overflow:hidden;margin-bottom:8px}
+.tprog div{height:100%;width:0;background:var(--good);border-radius:99px;transition:width .3s}
+.tasks{list-style:none;margin:0 0 10px;padding:0;display:grid;gap:2px;max-height:300px;overflow:auto}
+.task{display:flex;align-items:center;gap:6px;padding:7px 6px;border-radius:9px}
+.task:hover{background:var(--panel2)}
+.task label{flex:1;display:flex;gap:10px;align-items:flex-start;cursor:pointer;min-width:0}
+.task input{margin-top:3px;width:17px;height:17px;flex:none;accent-color:var(--good);cursor:pointer}
+.task span{word-break:break-word}
+.task.done span{text-decoration:line-through;color:var(--muted)}
+.task .icon{opacity:0;transition:.15s}
+.task:hover .icon{opacity:.75}
+@media (hover:none){.task .icon{opacity:.6}}
+.tasks .none{color:var(--muted);font-size:13px;padding:6px}
+#notesText{width:100%;min-height:120px;resize:vertical;background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:10px 12px;font:inherit;color:inherit;outline:none;line-height:1.5}
+#notesText:focus{border-color:var(--accent)}
+
+/* timer */
+.timer-wrap{display:flex;gap:22px;align-items:center;flex-wrap:wrap}
+.tring{position:relative;width:180px;height:180px;flex:none;margin:0 auto}
+.tring svg{transform:rotate(-90deg)}
+.tring circle.arc{transition:stroke-dasharray .9s linear}
+.tring .ctr{position:absolute;inset:0;display:grid;place-content:center;text-align:center;padding:0 14px}
+.tbig{font-size:36px;font-weight:800;font-variant-numeric:tabular-nums;letter-spacing:-.02em;line-height:1.1}
+.tsub{font-size:12px;color:var(--muted);margin-top:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:140px}
+.tctl{flex:1;min-width:min(210px,100%);display:grid;gap:10px}
+.tctl .row .btn{flex:1}
+.tstate{font-size:12px;font-weight:700;letter-spacing:.08em;text-transform:uppercase}
+.tdone .tbig{color:var(--good)}
+.tdone .tring{animation:tpulse 1.2s ease-in-out 3}
+@keyframes tpulse{50%{transform:scale(1.04)}}
+.tpresets .chip{--c:var(--accent)}
+.tcustom{display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:14px}
+.tcustom input[type=number]{width:84px}
 
 /* breakdown */
 .brk{display:grid;gap:10px}
@@ -234,6 +272,29 @@ footer{margin-top:28px;text-align:center;font-size:12px;color:var(--muted)}
         </div>
         <div class="stats" id="stats"></div>
       </div>
+    </section>
+  </div>
+
+  <div class="grid g-2" style="margin-top:16px">
+    <section class="card" id="notesCard">
+      <h2>📝 Tasks &amp; notes <span class="spacer"></span><span class="muted small" id="notesDay" style="text-transform:none;letter-spacing:0;font-weight:500"></span></h2>
+      <div class="taskadd">
+        <input id="taskInput" class="grow" placeholder="Add a task for this day… e.g. Finish OS ch. 5 PYQs" maxlength="200">
+        <button class="btn primary" id="taskAdd">Add</button>
+      </div>
+      <div class="row small" style="justify-content:space-between;margin-bottom:6px">
+        <span class="muted" id="taskProg"></span>
+        <button class="link hidden" id="taskCarry"></button>
+      </div>
+      <div class="tprog"><div id="taskBar"></div></div>
+      <ul class="tasks" id="taskList"></ul>
+      <label class="muted small" for="notesText" style="display:block;margin:6px 0 6px">Notes</label>
+      <textarea id="notesText" placeholder="Anything to remember — formulas, doubts to ask, plan for the evening…"></textarea>
+      <div class="muted small" id="notesSaved" style="min-height:1.3em;margin-top:4px"></div>
+    </section>
+    <section class="card" id="timerCard">
+      <h2>⏳ Timer</h2>
+      <div id="timerBody"></div>
     </section>
   </div>
 
@@ -415,7 +476,7 @@ const DEFAULT_CATS = [
 function fresh(){
   const now = Date.now();
   return {
-    entries: [], active: null,
+    entries: [], active: null, notes: {}, timer: null,
     idle: {pendingSince: now, nextCheck: now + 15*MIN, pausedUntil: 0},
     settings: {sessionPing:30, idlePing:15, goal:8, sound:true, checkins:true, exam:'', bannerDismissed:false},
     cats: DEFAULT_CATS.map(c => ({...c})),
@@ -431,6 +492,8 @@ function load(){
       s.idle = {...f.idle, ...s.idle};
       s.cats = (s.cats && s.cats.length) ? s.cats : f.cats;
       s.labels = s.labels || [];
+      s.notes = s.notes || {};
+      s.timer = s.timer || null;
       return s;
     }
   } catch(e) {}
@@ -563,6 +626,7 @@ function notify(title, body){
 function stopFlash(){ clearInterval(flashTimer); flashTimer = null; document.title = baseTitle(); }
 function baseTitle(){
   if (S.active) return `${fmtClock(Date.now()-S.active.start)} · ${cat(S.active.cat).name} — Timeboard`;
+  if (S.timer && S.timer.state === 'running') return `⏳ ${fmtTimer(timerLeft())} left — Timeboard`;
   return 'Not tracking — Timeboard';
 }
 
@@ -925,7 +989,7 @@ function renderDay(){
   renderSummary(st); renderTimeline(st); renderBreakdown(st); renderLog(st);
 }
 function renderAll(){
-  renderHeader(); renderNow(); renderDay(); renderWeek(); renderNotif(); renderSync();
+  renderHeader(); renderNow(); renderNotes(); renderTimer(); renderDay(); renderWeek(); renderNotif(); renderSync();
   if ($('#histDlg').open) renderHistory();
 }
 
@@ -1247,6 +1311,7 @@ document.addEventListener('keydown', e => {
   if (e.key === 's' || e.key === 'S') { e.preventDefault(); S.active ? stopSession() : startSession(startSel, $('#startLabel') ? $('#startLabel').value : ''); }
   if ((e.key === 'l' || e.key === 'L') && !S.active) { e.preventDefault(); showPrompt('idle', true); }
   if (e.key === 'h' || e.key === 'H') { e.preventDefault(); openHistory(); }
+  if (e.key === 't' || e.key === 'T') { e.preventDefault(); timerToggle(); }
 });
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { stopFlash(); renderAll(); } });
 window.addEventListener('storage', e => { if (e.key === KEY) { S = load(); renderAll(); } });
@@ -1285,7 +1350,7 @@ let syncing = false, syncQueued = false, syncTimer = null, lastSyncAt = 0, syncE
 let M = (() => { try { return JSON.parse(localStorage.getItem(SYNC_KEY)) || {}; } catch(e) { return {}; } })();
 function saveMeta(){ try { localStorage.setItem(SYNC_KEY, JSON.stringify(M)); } catch(e) {} }
 const entryHash = e => JSON.stringify([e.cat, e.label || '', e.start, e.end, e.src || 'session']);
-const sharedState = () => ({settings:S.settings, cats:S.cats, labels:S.labels, active:S.active});
+const sharedState = () => ({settings:S.settings, cats:S.cats, labels:S.labels, active:S.active, notes:S.notes, timer:S.timer});
 
 function onLocalSave(){
   const str = JSON.stringify(sharedState());
@@ -1318,6 +1383,8 @@ async function sync(){
       if (Array.isArray(remote.cats) && remote.cats.length) S.cats = remote.cats;
       S.labels = remote.labels || S.labels;
       S.active = remote.active || null;
+      if ('notes' in remote) S.notes = remote.notes || {};
+      if ('timer' in remote) S.timer = remote.timer || null;
       if (hadActive && !S.active) { S.idle.pendingSince = Date.now(); S.idle.nextCheck = Date.now() + S.settings.idlePing*MIN; }
       const str = JSON.stringify(sharedState());
       M.stateHash = M.localStr = str; M.stateTs = remote.ts;
@@ -1458,6 +1525,171 @@ if (hasLib) {
   window.addEventListener('online', () => scheduleSync(0));
 }
 
+/* ---------- tasks & notes (per day, synced) ---------- */
+const dayKey = ts => { const d = new Date(ts); return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`; };
+function noteFor(ts, create){
+  const k = dayKey(ts);
+  if (!S.notes[k] && create) S.notes[k] = {text:'', tasks:[]};
+  return S.notes[k] || {text:'', tasks:[]};
+}
+function tidyNote(ts){ const k = dayKey(ts), n = S.notes[k]; if (n && !n.text.trim() && !n.tasks.length) delete S.notes[k]; }
+function renderNotes(){
+  if (notesTimer) flushNotes();   // save half-typed notes before possibly switching days
+  const n = noteFor(viewDay), isToday = viewDay === sod(Date.now());
+  $('#notesDay').textContent = fmtDay(viewDay);
+  const done = n.tasks.filter(t => t.done).length;
+  $('#taskProg').textContent = n.tasks.length ? (done === n.tasks.length ? `🎉 All ${done} done!` : `${done} of ${n.tasks.length} done`) : '';
+  $('#taskBar').style.width = n.tasks.length ? (100 * done / n.tasks.length) + '%' : '0%';
+  $('#taskList').innerHTML = n.tasks.length ? n.tasks.map(t => `
+    <li class="task${t.done ? ' done' : ''}" data-t="${esc(t.id)}">
+      <label><input type="checkbox" ${t.done ? 'checked' : ''}><span>${esc(t.text)}</span></label>
+      <button class="icon" data-tdel="${esc(t.id)}" title="Remove task">✕</button>
+    </li>`).join('') : `<li class="none">${isToday ? 'No tasks yet — what do you want to finish today?' : 'No tasks for this day.'}</li>`;
+  // offer to bring yesterday's unfinished tasks forward
+  const prev = noteFor(addDays(viewDay, -1)).tasks.filter(t => !t.done);
+  const carry = $('#taskCarry');
+  carry.classList.toggle('hidden', !isToday || !prev.length);
+  carry.textContent = `↪ Bring ${prev.length} unfinished from yesterday`;
+  // notes text: don't clobber what you're typing, but always switch when the day changes
+  const ta = $('#notesText'), k = dayKey(viewDay);
+  if (ta.dataset.day !== k || (document.activeElement !== ta && ta.value !== n.text)) { ta.value = n.text; ta.dataset.day = k; }
+}
+function addTask(){
+  const inp = $('#taskInput'), text = inp.value.trim();
+  if (!text) { inp.focus(); return; }
+  noteFor(viewDay, true).tasks.push({id:uid(), text, done:false});
+  inp.value = ''; save(); renderNotes(); inp.focus();
+}
+$('#taskAdd').onclick = addTask;
+$('#taskInput').onkeydown = e => { if (e.key === 'Enter') addTask(); };
+$('#taskList').addEventListener('change', e => {
+  const li = e.target.closest('[data-t]'); if (!li) return;
+  const t = noteFor(viewDay).tasks.find(x => x.id === li.dataset.t); if (!t) return;
+  t.done = e.target.checked; save(); renderNotes();
+  if (t.done) { const n = noteFor(viewDay); if (n.tasks.every(x => x.done)) toast('🎉 All tasks done!'); }
+});
+$('#taskList').addEventListener('click', e => {
+  const del = e.target.closest('[data-tdel]'); if (!del) return;
+  const n = noteFor(viewDay, true), i = n.tasks.findIndex(x => x.id === del.dataset.tdel); if (i < 0) return;
+  const [rm] = n.tasks.splice(i, 1); tidyNote(viewDay); save(); renderNotes();
+  const t = $('#toast');
+  t.innerHTML = `Task removed · <u style="cursor:pointer">Undo</u>`; t.style.pointerEvents = 'auto'; t.classList.add('show'); clearTimeout(toast._t);
+  t.querySelector('u').onclick = () => { noteFor(viewDay, true).tasks.splice(i, 0, rm); save(); renderNotes(); t.classList.remove('show'); t.style.pointerEvents = 'none'; };
+  toast._t = setTimeout(() => { t.classList.remove('show'); t.style.pointerEvents = 'none'; }, 5000);
+});
+$('#taskCarry').onclick = () => {
+  const y = addDays(viewDay, -1), yn = noteFor(y, true), moving = yn.tasks.filter(t => !t.done);
+  if (!moving.length) return;
+  yn.tasks = yn.tasks.filter(t => t.done); tidyNote(y);
+  noteFor(viewDay, true).tasks.push(...moving.map(t => ({...t, id:uid()})));
+  save(); renderNotes(); toast(`Moved ${moving.length} task${moving.length > 1 ? 's' : ''} to today`);
+};
+let notesTimer = null;
+function flushNotes(){
+  clearTimeout(notesTimer); notesTimer = null;
+  const ta = $('#notesText'), k = ta.dataset.day; if (!k) return;
+  const [y, m, d] = k.split('-').map(Number), ts = new Date(y, m-1, d).getTime();
+  if (noteFor(ts).text === ta.value) return;
+  noteFor(ts, true).text = ta.value; tidyNote(ts); save();
+  $('#notesSaved').textContent = '✓ Saved';
+  clearTimeout(flushNotes._t); flushNotes._t = setTimeout(() => $('#notesSaved').textContent = '', 1500);
+}
+$('#notesText').addEventListener('input', () => { $('#notesSaved').textContent = 'Saving…'; clearTimeout(notesTimer); notesTimer = setTimeout(flushNotes, 600); });
+$('#notesText').addEventListener('blur', flushNotes);
+window.addEventListener('pagehide', flushNotes);
+
+/* ---------- countdown timer (start / pause / resume, synced) ---------- */
+const TPRESETS = [15, 25, 45, 60, 90, 120];
+let tSel = null, tRendered = '';
+function fmtTimer(ms){
+  const s = Math.ceil(Math.max(0, ms) / 1000), h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, x = s % 60;
+  return h ? `${h}:${pad(m)}:${pad(x)}` : `${pad(m)}:${pad(x)}`;
+}
+function timerLeft(){ const T = S.timer; if (!T) return 0; return T.state === 'running' ? Math.max(0, T.endAt - Date.now()) : (T.left || 0); }
+function timerStart(ms, label){
+  if (!(ms > 0)) return;
+  S.timer = {dur:ms, left:ms, endAt:Date.now() + ms, label:(label || '').trim(), state:'running'};
+  S.settings.timerLast = ms;
+  ensureAudio(); maybeAskPermission();
+  save(); renderTimer(true); toast(`⏳ ${fmtDur(ms)} timer started`);
+}
+function timerPause(){ const T = S.timer; if (!T || T.state !== 'running') return; T.left = timerLeft(); T.endAt = null; T.state = 'paused'; save(); renderTimer(true); }
+function timerResume(){ const T = S.timer; if (!T || T.state !== 'paused') return; T.endAt = Date.now() + T.left; T.state = 'running'; save(); renderTimer(true); }
+function timerReset(){ S.timer = null; save(); renderTimer(true); }
+function timerAdd(ms){
+  const T = S.timer; if (!T) return;
+  if (T.state === 'done') { timerStart(ms, T.label); return; }
+  T.dur += ms;
+  if (T.state === 'running') T.endAt += ms; else T.left += ms;
+  save(); renderTimer(true);
+}
+function timerToggle(){
+  const T = S.timer;
+  if (!T) return timerStart(S.settings.timerLast || 60*MIN, '');
+  if (T.state === 'running') timerPause(); else if (T.state === 'paused') timerResume(); else timerStart(T.dur, T.label);
+}
+function renderTimer(force){
+  const T = S.timer, state = T ? T.state : 'idle', body = $('#timerBody'), card = $('#timerCard');
+  const key = state + '|' + (T ? T.dur + '|' + T.label : '') + '|' + tSel;
+  if (force || key !== tRendered) {
+    tRendered = key;
+    card.classList.toggle('tdone', state === 'done');
+    if (state === 'idle') {
+      const last = S.settings.timerLast || 60*MIN;
+      const sel = tSel || Math.round(last / MIN);
+      body.innerHTML = `
+        <div class="muted small" style="margin-bottom:10px">Set a block of time, then pause or resume whenever you need.</div>
+        <div class="chips tpresets" id="tPresets">${TPRESETS.map(m => `<button type="button" class="chip${m === sel ? ' on' : ''}" data-m="${m}">${m < 60 ? m + 'm' : (m / 60) + 'h'}</button>`).join('')}</div>
+        <div class="tcustom">Custom <input type="number" id="tMin" min="1" max="720" value="${sel}"> min
+          <input id="tLabel" class="grow" placeholder="What for? (optional)" maxlength="80"></div>
+        <div class="row" style="margin-top:14px"><button class="btn primary big" id="tGo" style="flex:1">▶ Start ${fmtDur(sel * MIN)}</button></div>`;
+      const upd = () => { const v = Math.max(1, Math.min(720, +$('#tMin').value || 0)); $('#tGo').textContent = `▶ Start ${fmtDur(v * MIN)}`; };
+      $('#tPresets').onclick = e => { const b = e.target.closest('[data-m]'); if (!b) return; tSel = +b.dataset.m; $('#tMin').value = tSel; $('#tPresets').querySelectorAll('.chip').forEach(c => c.classList.toggle('on', c === b)); upd(); };
+      $('#tMin').oninput = () => { tSel = Math.max(1, +$('#tMin').value || 0); $('#tPresets').querySelectorAll('.chip').forEach(c => c.classList.toggle('on', +c.dataset.m === tSel)); upd(); };
+      $('#tMin').onkeydown = $('#tLabel').onkeydown = e => { if (e.key === 'Enter') $('#tGo').click(); };
+      $('#tGo').onclick = () => { const v = Math.max(1, Math.min(720, +$('#tMin').value || 0)); tSel = null; timerStart(v * MIN, $('#tLabel').value); };
+    } else {
+      const C = 2 * Math.PI * 76;
+      body.innerHTML = `
+        <div class="timer-wrap">
+          <div class="tring">
+            <svg width="180" height="180" viewBox="0 0 180 180">
+              <circle cx="90" cy="90" r="76" fill="none" stroke="var(--panel2)" stroke-width="12"/>
+              <circle class="arc" id="tArc" cx="90" cy="90" r="76" fill="none" stroke="${state === 'done' ? 'var(--good)' : 'url(#rg)'}" stroke-width="12" stroke-linecap="round" stroke-dasharray="0 ${C}"/>
+            </svg>
+            <div class="ctr"><div class="tbig" id="tBig">${fmtTimer(timerLeft())}</div><div class="tsub">${T.label ? esc(T.label) : 'of ' + fmtDur(T.dur)}</div></div>
+          </div>
+          <div class="tctl">
+            <div class="tstate" id="tState" style="color:${state === 'running' ? 'var(--good)' : state === 'paused' ? 'var(--warn)' : 'var(--good)'}">${state === 'running' ? '● Running' : state === 'paused' ? '❚❚ Paused' : '✓ Done!'}</div>
+            <div class="muted small" id="tEnds"></div>
+            <div class="row">
+              ${state === 'running' ? `<button class="btn primary big" id="tPause">⏸ Pause</button>`
+                : state === 'paused' ? `<button class="btn primary big" id="tResume">▶ Resume</button>`
+                : `<button class="btn primary big" id="tAgain">↻ Again (${fmtDur(T.dur)})</button>`}
+            </div>
+            <div class="row">
+              <button class="btn" id="tPlus">+5 min</button>
+              <button class="btn" id="tReset">${state === 'done' ? 'New timer' : '↺ Reset'}</button>
+            </div>
+          </div>
+        </div>`;
+      if ($('#tPause')) $('#tPause').onclick = timerPause;
+      if ($('#tResume')) $('#tResume').onclick = timerResume;
+      if ($('#tAgain')) $('#tAgain').onclick = () => timerStart(T.dur, T.label);
+      $('#tPlus').onclick = () => timerAdd(5 * MIN);
+      $('#tReset').onclick = () => { if (state !== 'done' && timerLeft() > 60000 && !confirm('Reset the timer?')) return; timerReset(); };
+    }
+  }
+  // per-second updates
+  if (T && state !== 'idle') {
+    const left = timerLeft(), C = 2 * Math.PI * 76, frac = state === 'done' ? 1 : 1 - left / T.dur;
+    const big = $('#tBig'); if (big) big.textContent = state === 'done' ? '00:00' : fmtTimer(left);
+    const arc = $('#tArc'); if (arc) arc.setAttribute('stroke-dasharray', `${(Math.min(1, Math.max(0, frac)) * C).toFixed(1)} ${C}`);
+    const ends = $('#tEnds');
+    if (ends) ends.textContent = state === 'running' ? `Ends at ${fmtTime(T.endAt)}` : state === 'paused' ? `${fmtDur(left)} left` : `Finished ${T.doneAt ? 'at ' + fmtTime(T.doneAt) : ''}`;
+  }
+}
+
 /* ---------- installable app (PWA) ---------- */
 var swReg = null;   // var: notify() may reference it before this block runs
 let deferredInstall = null;
@@ -1487,7 +1719,16 @@ function tick(){
   } else if (S.settings.checkins && now >= S.idle.pausedUntil && now >= S.idle.nextCheck) {
     S.idle.nextCheck = now + S.settings.idlePing*MIN; save(); showPrompt('idle');
   }
+  // countdown timer finished?
+  if (S.timer && S.timer.state === 'running' && now >= S.timer.endAt) {
+    const T = S.timer;
+    Object.assign(T, {state:'done', left:0, endAt:null, doneAt:now});
+    save(); renderTimer(true);
+    notify('⏰ Timer finished', `${T.label ? T.label + ' — ' : ''}${fmtDur(T.dur)} is up.`);
+    toast(`⏰ ${fmtDur(T.dur)} timer finished`);
+  }
   renderLive();
+  renderTimer();
   // day rollover: follow "today"
   const today = sod(now);
   if (today !== lastDay) { if (viewDay === lastDay) viewDay = today; lastDay = today; renderAll(); }
