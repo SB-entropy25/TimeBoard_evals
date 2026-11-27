@@ -1314,7 +1314,13 @@ document.addEventListener('keydown', e => {
   if (e.key === 't' || e.key === 'T') { e.preventDefault(); timerToggle(); }
 });
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { stopFlash(); renderAll(); } });
-window.addEventListener('storage', e => { if (e.key === KEY) { S = load(); renderAll(); } });
+// Another window of the app on this device saved: pick up its data (after any sync in progress here finishes).
+let reloadPending = false;
+function reloadFromStorage(){ reloadPending = false; S = load(); renderAll(); }
+window.addEventListener('storage', e => {
+  if (e.key !== KEY) return;
+  if (typeof syncing !== 'undefined' && syncing) reloadPending = true; else reloadFromStorage();
+});
 
 /* ---------- cloud sync (Supabase) ----------
    Entries: diffed against what was last synced → upserted (deletions sent as tombstones),
@@ -1347,16 +1353,56 @@ function setUser(u){
 }
 makeClient();
 let syncing = false, syncQueued = false, syncTimer = null, lastSyncAt = 0, syncErr = '';
-let M = (() => { try { return JSON.parse(localStorage.getItem(SYNC_KEY)) || {}; } catch(e) { return {}; } })();
+// stateFresh: false until we've synced since the page loaded / came back to the foreground, so a device that
+// was asleep with old data doesn't act on it (fire reminders, finish timers) before catching up.
+let stateFresh = !user || !configured || !(window.supabase && window.supabase.createClient);
+const loadMeta = () => { try { return JSON.parse(localStorage.getItem(SYNC_KEY)) || {}; } catch(e) { return {}; } };
+let M = loadMeta();
 function saveMeta(){ try { localStorage.setItem(SYNC_KEY, JSON.stringify(M)); } catch(e) {} }
 const entryHash = e => JSON.stringify([e.cat, e.label || '', e.start, e.end, e.src || 'session']);
-const sharedState = () => ({settings:S.settings, cats:S.cats, labels:S.labels, active:S.active, notes:S.notes, timer:S.timer});
 
-function onLocalSave(){
-  const str = JSON.stringify(sharedState());
-  if (str !== M.localStr) { M.localStr = str; M.localTs = Date.now(); saveMeta(); }
-  scheduleSync();
+/* Shared state is split into independent parts, each with its own "last changed" time (M.pt) and content
+   hash (M.ph). Sync merges part by part — the newer edit wins for each part — so a device holding old data
+   can never overwrite something it didn't change. Each day's tasks/notes is its own part. */
+function stateParts(){
+  const p = {
+    settings: S.settings, cats: S.cats, labels: S.labels, timer: S.timer,
+    // the reminder schedule (nextPing) stays per-device
+    active: S.active ? {cat:S.active.cat, label:S.active.label, start:S.active.start} : null,
+  };
+  for (const [day, n] of Object.entries(S.notes || {})) p['note:' + day] = n;
+  return p;
 }
+function trackParts(){
+  const now = Date.now(), parts = stateParts(); let ch = false;
+  M.ph = M.ph || {}; M.pt = M.pt || {};
+  for (const k in parts) { const h = JSON.stringify(parts[k] ?? null); if (M.ph[k] !== h) { M.ph[k] = h; M.pt[k] = now; ch = true; } }
+  for (const k in M.ph) if (!(k in parts) && M.ph[k] !== 'null') { M.ph[k] = 'null'; M.pt[k] = now; ch = true; }   // e.g. a day's notes cleared
+  if (ch) saveMeta();
+}
+(function migrateMeta(){   // one-time upgrade from the old whole-state format
+  if (M.ph) return;
+  const dirty = M.localStr && M.localStr !== M.stateHash, t0 = dirty ? (M.localTs || 0) : 0;
+  M.ph = {}; M.pt = {};
+  const parts = stateParts();
+  for (const k in parts) { M.ph[k] = JSON.stringify(parts[k] ?? null); M.pt[k] = t0; }
+  delete M.localStr; delete M.stateHash; delete M.stateTs; delete M.localTs;
+  saveMeta();
+})();
+function applyPart(k, v){
+  if (k === 'settings') S.settings = {...S.settings, ...(v || {}), catsV: (v || {}).catsV};
+  else if (k === 'cats') { if (Array.isArray(v) && v.length) S.cats = v; }
+  else if (k === 'labels') S.labels = Array.isArray(v) ? v : S.labels;
+  else if (k === 'timer') S.timer = v || null;
+  else if (k === 'active') {
+    const had = S.active;
+    if (!v) { if (had) { S.active = null; S.idle.pendingSince = Date.now(); S.idle.nextCheck = Date.now() + S.settings.idlePing*MIN; } }
+    else S.active = {...v, nextPing: had && had.start === v.start ? had.nextPing : Date.now() + S.settings.sessionPing*MIN};
+  }
+  else if (k.startsWith('note:')) { const d = k.slice(5); if (v) S.notes[d] = v; else delete S.notes[d]; }
+}
+
+function onLocalSave(){ trackParts(); scheduleSync(); }
 function scheduleSync(delay){
   if (!sb || !user) return;
   clearTimeout(syncTimer); syncTimer = setTimeout(sync, delay ?? 2000);
@@ -1368,34 +1414,61 @@ async function sync(){
   syncing = true; renderSync();
   let changed = false;
   try {
-    if (M.uid !== user.id) M = {uid:user.id, cursor:null, synced:{}, stateHash:null, stateTs:0, localStr:M.localStr, localTs:M.localTs};
-
-    // 1) shared state: pull, then resolve
-    const {data: rs, error: e1} = await sb.from('user_state').select('data').maybeSingle();
-    if (e1) throw e1;
-    const remote = rs && rs.data && rs.data.ts ? rs.data : null;
-    const localStr = JSON.stringify(sharedState());
-    const localDirty = localStr !== M.stateHash;
-    const remoteNewer = remote && remote.ts > (M.stateTs || 0);
-    if (remoteNewer && (!M.stateTs || !localDirty || remote.ts > (M.localTs || 0))) {
-      const hadActive = !!S.active;
-      S.settings = {...S.settings, ...(remote.settings || {}), catsV: (remote.settings || {}).catsV};
-      if (Array.isArray(remote.cats) && remote.cats.length) S.cats = remote.cats;
-      S.labels = remote.labels || S.labels;
-      S.active = remote.active || null;
-      if ('notes' in remote) S.notes = remote.notes || {};
-      if ('timer' in remote) S.timer = remote.timer || null;
-      if (hadActive && !S.active) { S.idle.pendingSince = Date.now(); S.idle.nextCheck = Date.now() + S.settings.idlePing*MIN; }
-      const str = JSON.stringify(sharedState());
-      M.stateHash = M.localStr = str; M.stateTs = remote.ts;
-      if (ensureCats()) { M.localStr = JSON.stringify(sharedState()); M.localTs = Date.now(); syncQueued = true; }   // push the upgrade back
-      persist(); changed = true;
-    } else if (localDirty || !remote) {
-      const ts = Math.max(M.localTs || Date.now(), (remote && remote.ts || 0) + 1);
-      const {error} = await sb.from('user_state').upsert({user_id:user.id, data:{...sharedState(), ts}}, {onConflict:'user_id'});
-      if (error) throw error;
-      M.stateHash = localStr; M.stateTs = ts;
+    // one sync at a time across all windows/tabs of this app on this device
+    changed = navigator.locks ? await navigator.locks.request('timeboard-sync', syncInner) : await syncInner();
+    syncErr = ''; lastSyncAt = Date.now();
+  } catch(e) {
+    syncErr = (e && e.message) || 'Sync failed';
+    if (e && (e.code === '42501' || /row-level security/i.test(syncErr))) {   // session no longer valid
+      setUser(null); syncErr = ''; toast('Logged out — please log in again to sync');
     }
+  } finally {
+    syncing = false; stateFresh = true;
+    if (reloadPending) reloadFromStorage();
+    else if (changed) renderAll(); else renderSync();
+    if (syncQueued) { syncQueued = false; scheduleSync(300); }
+  }
+}
+
+async function syncInner(){
+  let changed = false;
+  M = loadMeta();               // another window may have synced meanwhile
+  if (!M.ph) M.ph = {}; if (!M.pt) M.pt = {};
+  if (M.uid !== user.id) { M.uid = user.id; M.cursor = null; M.synced = {}; }
+  trackParts();
+
+  // 1) shared state: pull, merge part by part (newer wins), push if ours has anything newer
+  const {data: rs, error: e1} = await sb.from('user_state').select('data').maybeSingle();
+  if (e1) throw e1;
+  trackParts();                 // pick up anything edited while we were waiting on the network
+  const rd = rs && rs.data || null;
+  const remote = {};
+  if (rd && rd.v === 2) Object.assign(remote, rd.parts || {});
+  else if (rd && rd.ts) {       // legacy single-bundle format from older app versions
+    const put = (k, v) => { if (v !== undefined) remote[k] = {t: rd.ts, v}; };
+    put('settings', rd.settings); put('cats', rd.cats); put('labels', rd.labels); put('timer', rd.timer);
+    put('active', rd.active ? {cat:rd.active.cat, label:rd.active.label, start:rd.active.start} : null);
+    for (const [d, n] of Object.entries(rd.notes || {})) put('note:' + d, n);
+  }
+  for (const [k, r] of Object.entries(remote)) {
+    const lh = M.ph[k], rh = JSON.stringify(r.v ?? null);
+    if (lh === undefined || r.t > (M.pt[k] || 0)) {
+      if (rh !== lh) { applyPart(k, r.v ?? null); changed = true; }
+      M.ph[k] = rh; M.pt[k] = r.t;
+    }
+  }
+  if (changed) { if (ensureCats()) {} persist(); }
+  trackParts();                 // merged values (e.g. settings with local-only keys) get a fresh stamp → pushed
+  const out = {};
+  for (const k in M.ph) out[k] = {t: M.pt[k] || 0, v: JSON.parse(M.ph[k])};
+  const needPush = !rd || rd.v !== 2 || Object.keys(out).some(k => !remote[k] || remote[k].t !== out[k].t || JSON.stringify(remote[k].v ?? null) !== M.ph[k]);
+  if (needPush) {
+    // legacy fields are kept alongside so a not-yet-refreshed old copy of the app reads current data
+    const legacy = {settings:S.settings, cats:S.cats, labels:S.labels, active:S.active, notes:S.notes, timer:S.timer, ts:Date.now()};
+    const {error} = await sb.from('user_state').upsert({user_id:user.id, data:{v:2, parts:out, ...legacy}}, {onConflict:'user_id'});
+    if (error) throw error;
+  }
+  saveMeta();
 
     // 2) push entry changes (new/edited → upsert, removed → tombstone)
     const cur = {}; for (const e of S.entries) cur[e.id] = entryHash(e);
@@ -1443,17 +1516,7 @@ async function sync(){
     if (toRemove.size) S.entries = S.entries.filter(e => !toRemove.has(e.id));
     if (changed) { S.entries.sort((a,b) => a.start - b.start); persist(); }
     saveMeta();
-    syncErr = ''; lastSyncAt = Date.now();
-  } catch(e) {
-    syncErr = (e && e.message) || 'Sync failed';
-    if (e && (e.code === '42501' || /row-level security/i.test(syncErr))) {   // session no longer valid
-      setUser(null); syncErr = ''; toast('Logged out — please log in again to sync');
-    }
-  } finally {
-    syncing = false;
-    if (changed) renderAll(); else renderSync();
-    if (syncQueued) { syncQueued = false; scheduleSync(300); }
-  }
+    return changed;
 }
 
 function renderSync(){
@@ -1521,7 +1584,11 @@ $('#syncBtn').onclick = () => { renderSyncDlg(); $('#syncDlg').showModal(); };
 if (hasLib) {
   if (user) setTimeout(sync, 500);
   setInterval(() => scheduleSync(0), 60000);
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) scheduleSync(0); });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) return;
+    if (user) stateFresh = false;   // we may have been asleep: catch up before firing reminders/timers
+    scheduleSync(0);
+  });
   window.addEventListener('online', () => scheduleSync(0));
 }
 
@@ -1713,14 +1780,14 @@ let ticks = 0, lastDay = sod(Date.now());
 function tick(){
   const now = Date.now();
   if (S.active) {
-    if (!cat(S.active.cat).quiet && now >= S.active.nextPing) {
+    if (stateFresh && !cat(S.active.cat).quiet && now >= S.active.nextPing) {
       S.active.nextPing = now + S.settings.sessionPing*MIN; save(); showPrompt('session');
     }
   } else if (S.settings.checkins && now >= S.idle.pausedUntil && now >= S.idle.nextCheck) {
     S.idle.nextCheck = now + S.settings.idlePing*MIN; save(); showPrompt('idle');
   }
   // countdown timer finished?
-  if (S.timer && S.timer.state === 'running' && now >= S.timer.endAt) {
+  if (stateFresh && S.timer && S.timer.state === 'running' && now >= S.timer.endAt) {
     const T = S.timer;
     Object.assign(T, {state:'done', left:0, endAt:null, doneAt:now});
     save(); renderTimer(true);
