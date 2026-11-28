@@ -1,6 +1,6 @@
 // Timeboard service worker: makes the app installable, lets it open offline,
 // and shows reminders as proper system notifications on phones.
-const CACHE = 'timeboard-v1';
+const CACHE = 'timeboard-v2';
 const CORE = ['./', 'index.html', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png'];
 
 self.addEventListener('install', e => {
@@ -19,6 +19,9 @@ self.addEventListener('fetch', e => {
   const req = e.request;
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
+
+  // The version check must always hit the network and never be cached.
+  if (url.origin === self.location.origin && url.pathname.endsWith('/version.json')) return;
 
   // Own files: network first (so updates show up straight away), cache as offline fallback.
   if (url.origin === self.location.origin) {

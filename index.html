@@ -494,6 +494,8 @@ function load(){
       s.labels = s.labels || [];
       s.notes = s.notes || {};
       s.timer = s.timer || null;
+      // tasks keep a stable sort key (o) so each task can sync on its own
+      for (const n of Object.values(s.notes)) { n.text = n.text || ''; n.tasks = n.tasks || []; n.tasks.forEach((t, i) => { if (t.o == null) t.o = i; }); }
       return s;
     }
   } catch(e) {}
@@ -510,8 +512,85 @@ function ensureCats(){
   return true;
 }
 if (ensureCats()) try { localStorage.setItem(KEY, JSON.stringify(S)); } catch(e) {}
-function persist(){ try { localStorage.setItem(KEY, JSON.stringify(S)); } catch(e) {} }
-function save(){ persist(); onLocalSave(); }
+
+/* ---------- local change tracking ----------
+   Sync only uploads what the user actually changed in a window. Every save() compares the state with
+   this window's baseline (the state as last loaded from storage / received from sync) and marks just the
+   changed items as edited, with the edit time. Loading, waking up, other windows' saves and incoming
+   sync data never count as edits — so a stale copy can never be uploaded over newer data. */
+const SYNC_KEY = 'timeboard.sync', REV_KEY = 'timeboard.rev';
+const LOCAL_SETTINGS = new Set(['bannerDismissed']);   // per-device, not synced
+const entryHash = e => JSON.stringify([e.cat, e.label || '', e.start, e.end, e.src || 'session']);
+function stateParts(){
+  const p = {
+    cats: S.cats, labels: S.labels, timer: S.timer || null,
+    // the reminder schedule (nextPing) stays per-device
+    active: S.active ? {cat:S.active.cat, label:S.active.label || '', start:S.active.start} : null,
+  };
+  for (const [k, v] of Object.entries(S.settings)) if (!LOCAL_SETTINGS.has(k)) p['set:' + k] = v;
+  for (const [day, n] of Object.entries(S.notes || {})) {
+    if (n.text) p['ntext:' + day] = n.text;
+    for (const t of n.tasks || []) p['task:' + t.id] = {d:day, x:t.text, done:!!t.done, o:t.o ?? 0};
+  }
+  return p;
+}
+const hashParts = p => { const h = {}; for (const k in p) h[k] = JSON.stringify(p[k] ?? null); return h; };
+let baseParts = null, baseEntries = null;
+function rebase(){ baseParts = hashParts(stateParts()); baseEntries = new Map(S.entries.map(e => [e.id, entryHash(e)])); }
+function loadMeta(){
+  let m; try { m = JSON.parse(localStorage.getItem(SYNC_KEY)); } catch(e) {}
+  if (!m || m.v !== 3) m = {v:3, uid:(m && m.uid) || null, sd:{}, ed:{}, sc:0, ec:0, recon:true};   // older format → full resync
+  m.sd = m.sd || {}; m.ed = m.ed || {}; m.sc = m.sc || 0; m.ec = m.ec || 0;
+  return m;
+}
+function saveMeta(m){ try { localStorage.setItem(SYNC_KEY, JSON.stringify(m)); } catch(e) {} }
+function markEdits(){
+  if (!baseParts) { rebase(); return; }
+  const now = Date.now(), cur = hashParts(stateParts()), meta = loadMeta();
+  let ch = false;
+  for (const k of new Set([...Object.keys(cur), ...Object.keys(baseParts)]))
+    if ((cur[k] ?? 'null') !== (baseParts[k] ?? 'null')) { meta.sd[k] = now; ch = true; }
+  const curE = new Map(S.entries.map(e => [e.id, entryHash(e)]));
+  for (const [id, h] of curE) if (baseEntries.get(id) !== h) { meta.ed[id] = now; ch = true; }
+  for (const id of baseEntries.keys()) if (!curE.has(id)) { meta.ed[id] = now; ch = true; }   // deleted
+  baseParts = cur; baseEntries = curE;
+  if (ch) saveMeta(meta);
+}
+// Every write bumps a revision marker, so any other window of the app on this device can tell its copy is stale.
+let myRev = (() => { try { return localStorage.getItem(REV_KEY); } catch(e) { return null; } })();
+function persist(){
+  try { localStorage.setItem(KEY, JSON.stringify(S)); myRev = uid(); localStorage.setItem(REV_KEY, myRev); } catch(e) {}
+}
+function save(){
+  // If another window wrote since this one loaded, don't write our (stale) copy over it:
+  // take its data and re-apply only the items we changed here.
+  let r = null; try { r = localStorage.getItem(REV_KEY); } catch(e) {}
+  if (r !== myRev && baseParts) {
+    const cur = stateParts(), curH = hashParts(cur), mine = [];
+    for (const k of new Set([...Object.keys(curH), ...Object.keys(baseParts)]))
+      if ((curH[k] ?? 'null') !== (baseParts[k] ?? 'null')) mine.push([k, cur[k] ?? null]);
+    const curE = new Map(S.entries.map(e => [e.id, e])), editedE = [], deletedE = [];
+    for (const [id, e] of curE) if (baseEntries.get(id) !== entryHash(e)) editedE.push({...e});
+    for (const id of baseEntries.keys()) if (!curE.has(id)) deletedE.push(id);
+    const keepActive = S.active, keepIdle = S.idle;
+    myRev = r; S = load(); rebase();
+    for (const [k, v] of mine) {
+      if (k === 'active') { S.active = keepActive; S.idle = keepIdle; } else applyPart(k, v);
+    }
+    for (const e of editedE) { const i = S.entries.findIndex(x => x.id === e.id); if (i >= 0) S.entries[i] = e; else S.entries.push(e); }
+    if (deletedE.length) { const del = new Set(deletedE); S.entries = S.entries.filter(e => !del.has(e.id)); }
+    S.entries.sort((a, b) => a.start - b.start);
+  }
+  markEdits(); persist(); scheduleSync();
+}
+// If another window saved since this one last read, reload before doing anything (taps, keys, timer ticks, sync).
+function ensureFresh(){
+  let r = null; try { r = localStorage.getItem(REV_KEY); } catch(e) {}
+  if (r === myRev) return false;
+  myRev = r; S = load(); rebase(); return true;
+}
+function freshCheck(){ if (ensureFresh()) renderAll(); }
+rebase();
 
 /* ---------- helpers ---------- */
 const $ = s => document.querySelector(s);
@@ -556,6 +635,13 @@ function rememberLabel(l){
 function wasteCat(){ return (S.cats.find(c => c.waste) || S.cats.find(c => !c.prod) || S.cats[0]).id; }
 
 /* ---------- core actions ---------- */
+// "Untracked since": the end of the latest logged time (from any device), not a per-device guess.
+function untrackedSince(){
+  const now = Date.now(); let t = S.idle.pendingSince || 0;
+  for (const e of S.entries) if (e.end > t && e.end <= now) t = e.end;
+  return Math.min(t, now);
+}
+const catchingUp = () => stateFresh ? '' : '<span class="muted small" style="margin-left:auto">⟳ syncing with your other devices…</span>';
 function addEntry(c, label, start, end, src){
   if (end - start < 30000) return;
   S.entries.push({id:uid(), cat:c, label:(label||'').trim(), start, end, src});
@@ -570,6 +656,7 @@ function endActive(at){
   S.idle.nextCheck = Date.now() + S.settings.idlePing*MIN;
 }
 function startSession(c, label, startAt){
+  if (!canAct()) return;
   const now = Date.now();
   startAt = startAt || now;
   if (S.active) endActive(startAt);
@@ -580,7 +667,7 @@ function startSession(c, label, startAt){
   toast(`⏱ ${cat(c).name} started`);
 }
 function stopSession(at){
-  if (!S.active) return;
+  if (!S.active || !canAct()) return;
   const name = cat(S.active.cat).name, dur = (at||Date.now()) - S.active.start;
   endActive(at || Date.now());
   save(); closePrompt(); renderAll();
@@ -647,12 +734,12 @@ function showPrompt(type, silent){
     const a = S.active;
     notify(`Still on ${cat(a.cat).name}?`, `${a.label ? a.label + ' · ' : ''}${fmtDur(Date.now()-a.start)} so far. Tap to confirm.`);
   } else {
-    notify('Check-in: what are you doing?', `No clock running — untracked for ${fmtDur(Date.now()-S.idle.pendingSince)}.`);
+    notify('Check-in: what are you doing?', `No clock running — untracked for ${fmtDur(Date.now()-untrackedSince())}.`);
   }
 }
 
 function buildIdlePrompt(){
-  const now = Date.now(), since = S.idle.pendingSince;
+  const now = Date.now(), since = untrackedSince();
   const gapMin = Math.max(1, Math.round((now - since)/MIN));
   const def = gapMin <= S.settings.idlePing*3 ? gapMin : S.settings.idlePing;
   let sel = null;
@@ -675,7 +762,7 @@ function buildIdlePrompt(){
   bindChips($('#pChips'), id => { sel = id; $('#pErr').textContent = ''; });
   $('#promptBody').querySelectorAll('[data-q]').forEach(b => b.onclick = () => $('#pDur').value = b.dataset.q);
   const dur = () => {
-    const n = Date.now(), g = Math.max(1, Math.round((n - S.idle.pendingSince)/MIN));
+    const n = Date.now(), g = Math.max(1, Math.round((n - untrackedSince())/MIN));
     return Math.min(Math.max(1, +$('#pDur').value || 1), g) * MIN;
   };
   const need = () => { if (!sel) { $('#pErr').textContent = '← pick an activity first'; $('#pErr').style.color = 'var(--warn)'; return false; } return true; };
@@ -807,7 +894,7 @@ function renderNow(){
     const a = S.active, c = cat(a.cat);
     el.className = 'card running'; el.style.setProperty('--cc', c.color);
     el.innerHTML = `
-      <div class="now-head"><span class="live">Tracking</span></div>
+      <div class="now-head"><span class="live">Tracking</span>${catchingUp()}</div>
       <div class="now-head" style="margin-top:10px"><span class="dot" style="--c:${esc(c.color)};width:12px;height:12px"></span><span class="now-cat">${esc(c.name)}</span>${a.label ? `<span class="now-label">· ${esc(a.label)}</span>` : ''}</div>
       <div class="clock" id="clock">${fmtClock(Date.now()-a.start)}</div>
       <div class="now-sub" id="nowSub"></div>
@@ -830,7 +917,7 @@ function renderNow(){
     const prevLabel = $('#startLabel') ? $('#startLabel').value : '';
     el.className = 'card'; el.style.removeProperty('--cc');
     el.innerHTML = `
-      <div class="idle-title">What are you starting?</div>
+      <div class="idle-title">What are you starting?</div>${catchingUp()}
       <div class="now-sub" id="nowSub"></div>
       <div class="chips" id="startChips">${chipsHTML(startSel)}</div>
       <div class="row">
@@ -845,7 +932,7 @@ function renderNow(){
     bindChips($('#startChips'), id => { startSel = id; });
     $('#btnStart').onclick = () => startSession(startSel, $('#startLabel').value);
     $('#startLabel').onkeydown = e => { if (e.key === 'Enter') $('#btnStart').click(); };
-    $('#btnLogNow').onclick = () => showPrompt('idle', true);
+    $('#btnLogNow').onclick = () => { if (canAct()) showPrompt('idle', true); };
     const paused = S.idle.pausedUntil > Date.now() || !S.settings.checkins;
     $('#btnPause').textContent = paused ? 'Resume check-ins' : 'Pause check-ins 1h';
     $('#btnPause').onclick = () => {
@@ -870,7 +957,7 @@ function renderLive(){
   } else {
     const sub = $('#nowSub');
     if (sub) {
-      let t = `Not tracking · untracked for ${fmtDur(now - S.idle.pendingSince)}`;
+      let t = `Not tracking · untracked for ${fmtDur(now - untrackedSince())}`;
       if (!S.settings.checkins) t += ' · check-ins off';
       else if (S.idle.pausedUntil > now) t += ` · check-ins paused till ${fmtTime(S.idle.pausedUntil)}`;
       else t += ` · next check-in in ${fmtDur(S.idle.nextCheck - now)}`;
@@ -1279,7 +1366,9 @@ $('#impJson').onchange = e => {
     const d = JSON.parse(t);
     if (!Array.isArray(d.entries)) throw new Error();
     if (!confirm(`Replace current data with this backup (${d.entries.length} entries)?`)) return;
-    localStorage.setItem(KEY, JSON.stringify(d)); S = load(); $('#setDlg').close(); renderAll(); toast('Backup restored');
+    localStorage.setItem(KEY, JSON.stringify(d)); S = load();
+    baseParts = {}; baseEntries = new Map(); save();   // a restore is an edit of everything → it syncs
+    $('#setDlg').close(); renderAll(); toast('Backup restored');
   }).catch(() => toast('That file is not a valid backup'));
   e.target.value = '';
 };
@@ -1313,24 +1402,24 @@ document.addEventListener('keydown', e => {
   if (e.key === 'h' || e.key === 'H') { e.preventDefault(); openHistory(); }
   if (e.key === 't' || e.key === 'T') { e.preventDefault(); timerToggle(); }
 });
-document.addEventListener('visibilitychange', () => { if (!document.hidden) { stopFlash(); renderAll(); } });
-// Another window of the app on this device saved: pick up its data (after any sync in progress here finishes).
-let reloadPending = false;
-function reloadFromStorage(){ reloadPending = false; S = load(); renderAll(); }
-window.addEventListener('storage', e => {
-  if (e.key !== KEY) return;
-  if (typeof syncing !== 'undefined' && syncing) reloadPending = true; else reloadFromStorage();
-});
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { freshCheck(); stopFlash(); renderAll(); } });
+// Another window of the app on this device saved → reload. Background windows can miss storage events
+// (phones freeze them), so also check before handling any interaction, and on every timer tick.
+window.addEventListener('storage', e => { if (e.key === KEY || e.key === REV_KEY) freshCheck(); });
+['pointerdown', 'keydown', 'focusin'].forEach(t => document.addEventListener(t, freshCheck, true));
+window.addEventListener('focus', freshCheck);
+window.addEventListener('pageshow', freshCheck);
 
-/* ---------- cloud sync (Supabase) ----------
-   Entries: diffed against what was last synced → upserted (deletions sent as tombstones),
-   then pulled incrementally by server-side updated_at.
-   Shared state (settings, activities, running clock): last-writer-wins by timestamp. */
+/* ---------- cloud sync (Supabase), protocol v3 ----------
+   • Only items edited in a window are uploaded (see "local change tracking").
+   • One atomic server call per sync (tb_sync): per item the newest edit wins; entries carry an edit time and
+     are only overwritten by newer edits; deletions are tombstones; pulls use server revision numbers.
+   • Outdated app copies can't write (the server rejects them) and the app reloads itself on a new deploy. */
 // Supabase project URL + key live in config.js (git-ignored). See config.example.js.
 const CFG = window.TIMEBOARD_CONFIG || {};
 const SB_URL = CFG.supabaseUrl || '', SB_KEY = CFG.supabaseKey || '';
 const configured = !!(SB_URL && SB_KEY && !/YOUR_/.test(SB_URL + SB_KEY));
-const SYNC_KEY = 'timeboard.sync';
+const SYNC_PROTOCOL = 3;
 // Simple username/password login handled by database functions (tb_login / tb_logout).
 // The session token is sent as the x-tb-token header; row-level security only shows that user's rows.
 const AUTH_KEY = 'timeboard.auth';
@@ -1356,53 +1445,50 @@ let syncing = false, syncQueued = false, syncTimer = null, lastSyncAt = 0, syncE
 // stateFresh: false until we've synced since the page loaded / came back to the foreground, so a device that
 // was asleep with old data doesn't act on it (fire reminders, finish timers) before catching up.
 let stateFresh = !user || !configured || !(window.supabase && window.supabase.createClient);
-const loadMeta = () => { try { return JSON.parse(localStorage.getItem(SYNC_KEY)) || {}; } catch(e) { return {}; } };
-let M = loadMeta();
-function saveMeta(){ try { localStorage.setItem(SYNC_KEY, JSON.stringify(M)); } catch(e) {} }
-const entryHash = e => JSON.stringify([e.cat, e.label || '', e.start, e.end, e.src || 'session']);
+let freshTimer = null;
+function markStale(){   // the app was (re)opened or woke up: catch up before acting on possibly-old data
+  if (!user || !hasLib) return;
+  stateFresh = false; renderNow();
+  clearTimeout(freshTimer);
+  freshTimer = setTimeout(() => { if (!stateFresh) { stateFresh = true; renderNow(); } }, 8000);   // offline: don't block forever
+}
+function canAct(){
+  if (stateFresh) return true;
+  toast('⟳ Syncing with your other devices — try again in a second');
+  scheduleSync(0); return false;
+}
 
-/* Shared state is split into independent parts, each with its own "last changed" time (M.pt) and content
-   hash (M.ph). Sync merges part by part — the newer edit wins for each part — so a device holding old data
-   can never overwrite something it didn't change. Each day's tasks/notes is its own part. */
-function stateParts(){
-  const p = {
-    settings: S.settings, cats: S.cats, labels: S.labels, timer: S.timer,
-    // the reminder schedule (nextPing) stays per-device
-    active: S.active ? {cat:S.active.cat, label:S.active.label, start:S.active.start} : null,
-  };
-  for (const [day, n] of Object.entries(S.notes || {})) p['note:' + day] = n;
-  return p;
-}
-function trackParts(){
-  const now = Date.now(), parts = stateParts(); let ch = false;
-  M.ph = M.ph || {}; M.pt = M.pt || {};
-  for (const k in parts) { const h = JSON.stringify(parts[k] ?? null); if (M.ph[k] !== h) { M.ph[k] = h; M.pt[k] = now; ch = true; } }
-  for (const k in M.ph) if (!(k in parts) && M.ph[k] !== 'null') { M.ph[k] = 'null'; M.pt[k] = now; ch = true; }   // e.g. a day's notes cleared
-  if (ch) saveMeta();
-}
-(function migrateMeta(){   // one-time upgrade from the old whole-state format
-  if (M.ph) return;
-  const dirty = M.localStr && M.localStr !== M.stateHash, t0 = dirty ? (M.localTs || 0) : 0;
-  M.ph = {}; M.pt = {};
-  const parts = stateParts();
-  for (const k in parts) { M.ph[k] = JSON.stringify(parts[k] ?? null); M.pt[k] = t0; }
-  delete M.localStr; delete M.stateHash; delete M.stateTs; delete M.localTs;
-  saveMeta();
-})();
+// Apply one item received from the server. Returns true if it changed anything here.
 function applyPart(k, v){
-  if (k === 'settings') S.settings = {...S.settings, ...(v || {}), catsV: (v || {}).catsV};
-  else if (k === 'cats') { if (Array.isArray(v) && v.length) S.cats = v; }
-  else if (k === 'labels') S.labels = Array.isArray(v) ? v : S.labels;
+  if (v === undefined) v = null;
+  if (baseParts && (baseParts[k] ?? 'null') === JSON.stringify(v)) return false;
+  if (k.startsWith('set:')) { const key = k.slice(4); if (LOCAL_SETTINGS.has(key)) return false; S.settings[key] = v ?? fresh().settings[key]; }
+  else if (k === 'cats') { if (!Array.isArray(v) || !v.length) return false; S.cats = v; }
+  else if (k === 'labels') { if (!Array.isArray(v)) return false; S.labels = v; }
   else if (k === 'timer') S.timer = v || null;
   else if (k === 'active') {
     const had = S.active;
-    if (!v) { if (had) { S.active = null; S.idle.pendingSince = Date.now(); S.idle.nextCheck = Date.now() + S.settings.idlePing*MIN; } }
+    if (!v) { if (!had) return false; S.active = null; S.idle.pendingSince = Date.now(); S.idle.nextCheck = Date.now() + S.settings.idlePing*MIN; }
     else S.active = {...v, nextPing: had && had.start === v.start ? had.nextPing : Date.now() + S.settings.sessionPing*MIN};
   }
-  else if (k.startsWith('note:')) { const d = k.slice(5); if (v) S.notes[d] = v; else delete S.notes[d]; }
+  else if (k.startsWith('ntext:')) {
+    const d = k.slice(6), n = S.notes[d] || (S.notes[d] = {text:'', tasks:[]});
+    n.text = typeof v === 'string' ? v : ''; cleanDay(d);
+  }
+  else if (k.startsWith('task:')) {
+    const id = k.slice(5);
+    for (const [d, n] of Object.entries(S.notes)) { const i = n.tasks.findIndex(t => t.id === id); if (i >= 0) { n.tasks.splice(i, 1); cleanDay(d); } }
+    if (v && v.d) {
+      const n = S.notes[v.d] || (S.notes[v.d] = {text:'', tasks:[]});
+      n.tasks.push({id, text:String(v.x ?? ''), done:!!v.done, o:v.o ?? 0});
+      n.tasks.sort((a, b) => (a.o ?? 0) - (b.o ?? 0));
+    }
+  }
+  else return false;
+  return true;
 }
+function cleanDay(d){ const n = S.notes[d]; if (n && !n.text && !n.tasks.length) delete S.notes[d]; }
 
-function onLocalSave(){ trackParts(); scheduleSync(); }
 function scheduleSync(delay){
   if (!sb || !user) return;
   clearTimeout(syncTimer); syncTimer = setTimeout(sync, delay ?? 2000);
@@ -1419,104 +1505,92 @@ async function sync(){
     syncErr = ''; lastSyncAt = Date.now();
   } catch(e) {
     syncErr = (e && e.message) || 'Sync failed';
-    if (e && (e.code === '42501' || /row-level security/i.test(syncErr))) {   // session no longer valid
+    if (e && (e.code === '28000' || /not logged in/i.test(syncErr))) {   // login no longer valid
       setUser(null); syncErr = ''; toast('Logged out — please log in again to sync');
     }
   } finally {
-    syncing = false; stateFresh = true;
-    if (reloadPending) reloadFromStorage();
-    else if (changed) renderAll(); else renderSync();
+    const wasStale = !stateFresh;
+    syncing = false; stateFresh = true; clearTimeout(freshTimer);
+    if (changed || wasStale) renderAll(); else renderSync();
     if (syncQueued) { syncQueued = false; scheduleSync(300); }
   }
 }
 
 async function syncInner(){
-  let changed = false;
-  M = loadMeta();               // another window may have synced meanwhile
-  if (!M.ph) M.ph = {}; if (!M.pt) M.pt = {};
-  if (M.uid !== user.id) { M.uid = user.id; M.cursor = null; M.synced = {}; }
-  trackParts();
-
-  // 1) shared state: pull, merge part by part (newer wins), push if ours has anything newer
-  const {data: rs, error: e1} = await sb.from('user_state').select('data').maybeSingle();
-  if (e1) throw e1;
-  trackParts();                 // pick up anything edited while we were waiting on the network
-  const rd = rs && rs.data || null;
-  const remote = {};
-  if (rd && rd.v === 2) Object.assign(remote, rd.parts || {});
-  else if (rd && rd.ts) {       // legacy single-bundle format from older app versions
-    const put = (k, v) => { if (v !== undefined) remote[k] = {t: rd.ts, v}; };
-    put('settings', rd.settings); put('cats', rd.cats); put('labels', rd.labels); put('timer', rd.timer);
-    put('active', rd.active ? {cat:rd.active.cat, label:rd.active.label, start:rd.active.start} : null);
-    for (const [d, n] of Object.entries(rd.notes || {})) put('note:' + d, n);
+  let changed = ensureFresh();   // another window may have saved
+  let meta = loadMeta();
+  if (meta.uid !== user.id) {
+    // first sync for this login: keep edits made while logged out (uid null), start a full resync
+    const keep = meta.uid == null;
+    meta = {v:3, uid:user.id, sd: keep ? meta.sd : {}, ed: keep ? meta.ed : {}, sc:0, ec:0, recon:true};
+    saveMeta(meta);
   }
-  for (const [k, r] of Object.entries(remote)) {
-    const lh = M.ph[k], rh = JSON.stringify(r.v ?? null);
-    if (lh === undefined || r.t > (M.pt[k] || 0)) {
-      if (rh !== lh) { applyPart(k, r.v ?? null); changed = true; }
-      M.ph[k] = rh; M.pt[k] = r.t;
-    }
-  }
-  if (changed) { if (ensureCats()) {} persist(); }
-  trackParts();                 // merged values (e.g. settings with local-only keys) get a fresh stamp → pushed
-  const out = {};
-  for (const k in M.ph) out[k] = {t: M.pt[k] || 0, v: JSON.parse(M.ph[k])};
-  const needPush = !rd || rd.v !== 2 || Object.keys(out).some(k => !remote[k] || remote[k].t !== out[k].t || JSON.stringify(remote[k].v ?? null) !== M.ph[k]);
-  if (needPush) {
-    // legacy fields are kept alongside so a not-yet-refreshed old copy of the app reads current data
-    const legacy = {settings:S.settings, cats:S.cats, labels:S.labels, active:S.active, notes:S.notes, timer:S.timer, ts:Date.now()};
-    const {error} = await sb.from('user_state').upsert({user_id:user.id, data:{v:2, parts:out, ...legacy}}, {onConflict:'user_id'});
-    if (error) throw error;
-  }
-  saveMeta();
-
-    // 2) push entry changes (new/edited → upsert, removed → tombstone)
-    const cur = {}; for (const e of S.entries) cur[e.id] = entryHash(e);
-    const ups = [];
-    for (const e of S.entries) if ((M.synced || {})[e.id] !== cur[e.id])
-      ups.push({user_id:user.id, id:e.id, cat:e.cat, label:e.label || '', start_ts:e.start, end_ts:e.end, src:e.src || 'session', deleted:false});
-    for (const id in (M.synced || {})) if (!(id in cur))
-      ups.push({user_id:user.id, id, cat:'', label:'', start_ts:0, end_ts:0, src:'', deleted:true});
-    for (let i = 0; i < ups.length; i += 500) {
-      const {error} = await sb.from('entries').upsert(ups.slice(i, i+500), {onConflict:'user_id,id'});
-      if (error) throw error;
-    }
-    M.synced = M.synced || {};
-    for (const u of ups) { if (u.deleted) delete M.synced[u.id]; else M.synced[u.id] = cur[u.id]; }
-    saveMeta();
-
-    // 3) pull entry changes since cursor (2-min overlap guards against commit races)
-    const since = M.cursor ? new Date(new Date(M.cursor).getTime() - 120000).toISOString() : null;
-    const byId = new Map(S.entries.map((e,i) => [e.id, i]));
-    let toRemove = new Set(), from = 0;
-    for (;;) {
-      let q = sb.from('entries').select('id,cat,label,start_ts,end_ts,src,deleted,updated_at').order('updated_at', {ascending:true}).range(from, from + 999);
-      if (since) q = q.gt('updated_at', since);
-      const {data: rows, error} = await q;
-      if (error) throw error;
-      for (const r of rows) {
-        if (!M.cursor || r.updated_at > M.cursor) M.cursor = r.updated_at;
-        const idx = byId.get(r.id);
-        const local = idx !== undefined ? S.entries[idx] : null;
-        if (local && M.synced[r.id] !== entryHash(local)) continue;   // edited here since last push — ours wins next round
-        if (r.deleted) {
-          if (local) { toRemove.add(r.id); changed = true; }
-          delete M.synced[r.id];
-          continue;
-        }
-        const e = {id:r.id, cat:r.cat, label:r.label, start:+r.start_ts, end:+r.end_ts, src:r.src};
-        const h = entryHash(e);
-        if (!local) { S.entries.push(e); byId.set(e.id, S.entries.length - 1); changed = true; }
-        else if (entryHash(local) !== h) { Object.assign(local, e); changed = true; }
-        M.synced[r.id] = h;
+  const full = meta.ec === 0, seen = full ? new Set() : null;
+  const serverKeys = meta.sc === 0 ? new Set() : null;   // full state pull: remember which items the server has
+  let first = true;
+  for (let page = 0; page < 100; page++) {
+    meta = loadMeta();
+    // send only what was edited here, with the time of the edit
+    let parts = {}, rows = [];
+    if (first) {
+      const cur = stateParts();
+      for (const [k, t] of Object.entries(meta.sd)) parts[k] = {t, v: cur[k] ?? null};
+      const byId = new Map(S.entries.map(e => [e.id, e]));
+      for (const [id, mt] of Object.entries(meta.ed)) {
+        const e = byId.get(id);
+        rows.push(e ? {id, cat:e.cat, label:e.label || '', start:e.start, end:e.end, src:e.src || 'session', mt} : {id, deleted:true, mt});
       }
-      if (rows.length < 1000) break;
-      from += 1000;
     }
-    if (toRemove.size) S.entries = S.entries.filter(e => !toRemove.has(e.id));
-    if (changed) { S.entries.sort((a,b) => a.start - b.start); persist(); }
-    saveMeta();
-    return changed;
+    const {data, error} = await sb.rpc('tb_sync', {p_client:SYNC_PROTOCOL, p_parts:parts, p_rows:rows, p_state_cursor:meta.sc, p_entry_cursor:meta.ec});
+    if (error) throw error;
+    if (ensureFresh()) changed = true;   // another window saved while we waited — work on its data
+    meta = loadMeta();                   // ...and its edit marks (edits made during the wait stay marked)
+
+    // shared state: take the server's value unless this device edited the item again after it
+    for (const [k, p] of Object.entries(data.parts || {})) {
+      if (serverKeys) serverKeys.add(k);
+      const dt = meta.sd[k];
+      if (dt !== undefined && dt > p.t) continue;
+      if (applyPart(k, p.v)) changed = true;
+      if (dt !== undefined) delete meta.sd[k];
+    }
+    meta.sc = data.srev;
+
+    // entries: same rule, matched by id (never by position)
+    const byId = new Map(S.entries.map(e => [e.id, e]));
+    let removed = null;
+    for (const r of data.rows || []) {
+      if (seen) seen.add(r.id);
+      const dt = meta.ed[r.id];
+      if (dt !== undefined && dt > r.mt) continue;
+      if (dt !== undefined) delete meta.ed[r.id];
+      const local = byId.get(r.id);
+      if (r.deleted) { if (local) { (removed = removed || new Set()).add(r.id); changed = true; } continue; }
+      const e = {id:r.id, cat:r.cat, label:r.label || '', start:+r.start, end:+r.end, src:r.src || 'session'};
+      if (!local) { S.entries.push(e); byId.set(e.id, e); changed = true; }
+      else if (entryHash(local) !== entryHash(e)) { Object.assign(local, e); changed = true; }
+    }
+    if (removed) S.entries = S.entries.filter(e => !removed.has(e.id));
+    meta.ec = Math.max(meta.ec, data.ecur || 0);
+    first = false;
+
+    if (changed) { ensureCats(); S.entries.sort((a, b) => a.start - b.start); persist(); }
+    rebase();          // what we just received is not a local edit
+    saveMeta(meta);
+    if (!data.more) break;
+  }
+
+  // after a full resync: upload what this device has that the server has never seen (nothing is lost).
+  // Items the server already knows (including deletions) are never re-sent from here.
+  if (meta.recon && (seen || serverKeys)) {
+    meta = loadMeta();
+    const now = Date.now(); let n = 0;
+    if (seen) for (const e of S.entries) if (!seen.has(e.id) && meta.ed[e.id] === undefined) { meta.ed[e.id] = now; n++; }
+    if (serverKeys) { const cur = stateParts(); for (const k in cur) if (cur[k] != null && !serverKeys.has(k) && meta.sd[k] === undefined) { meta.sd[k] = 1; n++; } }   // t=1: never beats a real edit
+    delete meta.recon; saveMeta(meta);
+    if (n) syncQueued = true;
+  }
+  return changed;
 }
 
 function renderSync(){
@@ -1574,7 +1648,10 @@ function renderSyncDlg(){
     $('#syOut').onclick = async () => {
       if (!confirm('Sign out? Your data stays on this device and in the cloud; syncing just stops.')) return;
       try { await sb.rpc('tb_logout'); } catch(e) {}
-      setUser(null); M = {}; saveMeta(); renderSync();
+      setUser(null);
+      const m = loadMeta();   // keep un-synced edits; they upload on the next login
+      saveMeta({v:3, uid:null, sd:m.sd, ed:m.ed, sc:0, ec:0, recon:true});
+      renderSync();
     };
   }
   $('#syClose').onclick = () => $('#syncDlg').close();
@@ -1582,13 +1659,14 @@ function renderSyncDlg(){
 $('#syncBtn').onclick = () => { renderSyncDlg(); $('#syncDlg').showModal(); };
 
 if (hasLib) {
-  if (user) setTimeout(sync, 500);
+  if (user) { setTimeout(sync, 300); freshTimer = setTimeout(() => { if (!stateFresh) { stateFresh = true; renderNow(); } }, 8000); }
   setInterval(() => scheduleSync(0), 60000);
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) return;
-    if (user) stateFresh = false;   // we may have been asleep: catch up before firing reminders/timers
+    markStale();          // we may have been asleep: catch up before acting, firing reminders or finishing timers
     scheduleSync(0);
   });
+  window.addEventListener('focus', () => scheduleSync(0));
   window.addEventListener('online', () => scheduleSync(0));
 }
 
@@ -1617,14 +1695,14 @@ function renderNotes(){
   const carry = $('#taskCarry');
   carry.classList.toggle('hidden', !isToday || !prev.length);
   carry.textContent = `↪ Bring ${prev.length} unfinished from yesterday`;
-  // notes text: don't clobber what you're typing, but always switch when the day changes
+  // notes text: never clobber what you're typing; otherwise always show the latest (incl. synced) text
   const ta = $('#notesText'), k = dayKey(viewDay);
-  if (ta.dataset.day !== k || (document.activeElement !== ta && ta.value !== n.text)) { ta.value = n.text; ta.dataset.day = k; }
+  if (ta.dataset.day !== k || (!notesTyped && ta.value !== n.text)) { ta.value = n.text; ta.dataset.day = k; }
 }
 function addTask(){
   const inp = $('#taskInput'), text = inp.value.trim();
   if (!text) { inp.focus(); return; }
-  noteFor(viewDay, true).tasks.push({id:uid(), text, done:false});
+  noteFor(viewDay, true).tasks.push({id:uid(), text, done:false, o:Date.now()});
   inp.value = ''; save(); renderNotes(); inp.focus();
 }
 $('#taskAdd').onclick = addTask;
@@ -1648,12 +1726,15 @@ $('#taskCarry').onclick = () => {
   const y = addDays(viewDay, -1), yn = noteFor(y, true), moving = yn.tasks.filter(t => !t.done);
   if (!moving.length) return;
   yn.tasks = yn.tasks.filter(t => t.done); tidyNote(y);
-  noteFor(viewDay, true).tasks.push(...moving.map(t => ({...t, id:uid()})));
+  const o0 = Date.now();   // same tasks (same ids) move to today, appended in their original order
+  noteFor(viewDay, true).tasks.push(...moving.map((t, i) => ({...t, o:o0 + i})));
   save(); renderNotes(); toast(`Moved ${moving.length} task${moving.length > 1 ? 's' : ''} to today`);
 };
-let notesTimer = null;
+let notesTimer = null, notesTyped = false;   // notesTyped: the box holds keystrokes not yet saved
 function flushNotes(){
   clearTimeout(notesTimer); notesTimer = null;
+  if (!notesTyped) return;   // only ever save what was actually typed — never a stale box
+  notesTyped = false;
   const ta = $('#notesText'), k = ta.dataset.day; if (!k) return;
   const [y, m, d] = k.split('-').map(Number), ts = new Date(y, m-1, d).getTime();
   if (noteFor(ts).text === ta.value) return;
@@ -1661,7 +1742,7 @@ function flushNotes(){
   $('#notesSaved').textContent = '✓ Saved';
   clearTimeout(flushNotes._t); flushNotes._t = setTimeout(() => $('#notesSaved').textContent = '', 1500);
 }
-$('#notesText').addEventListener('input', () => { $('#notesSaved').textContent = 'Saving…'; clearTimeout(notesTimer); notesTimer = setTimeout(flushNotes, 600); });
+$('#notesText').addEventListener('input', () => { notesTyped = true; $('#notesSaved').textContent = 'Saving…'; clearTimeout(notesTimer); notesTimer = setTimeout(flushNotes, 600); });
 $('#notesText').addEventListener('blur', flushNotes);
 window.addEventListener('pagehide', flushNotes);
 
@@ -1775,15 +1856,41 @@ $('#installBtn').onclick = async () => {
 $('#installDlgClose').onclick = () => $('#installDlg').close();
 renderInstall();
 
+/* ---------- auto-update: never keep running an outdated copy ---------- */
+// The build step replaces __BUILD_ID__ with the deployed version and publishes it in version.json.
+const BUILD_ID = '__BUILD_ID__';
+let updateReady = false;
+async function checkForUpdate(){
+  if (BUILD_ID.startsWith('__')) return;   // local dev copy
+  try {
+    const r = await fetch('version.json?t=' + Date.now(), {cache:'no-store'});
+    if (!r.ok) return;
+    const j = await r.json();
+    if (j.build && j.build !== BUILD_ID) { updateReady = true; maybeReload(); }
+  } catch(e) {}
+}
+function maybeReload(){
+  if (!updateReady) return;
+  const a = document.activeElement;
+  const busy = !document.hidden && (document.querySelector('dialog[open]') || (a && a.matches && a.matches('input,textarea,select')));
+  if (busy) return;   // don't yank the page from under someone typing; retried every few seconds
+  flushNotes(); location.reload();
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) checkForUpdate(); });
+setTimeout(checkForUpdate, 3000);
+setInterval(checkForUpdate, 5 * 60000);
+
 /* ---------- scheduler ---------- */
 let ticks = 0, lastDay = sod(Date.now());
 function tick(){
+  freshCheck();   // never act on a stale copy if another window changed things
+  if (updateReady && ticks % 5 === 0) maybeReload();
   const now = Date.now();
   if (S.active) {
     if (stateFresh && !cat(S.active.cat).quiet && now >= S.active.nextPing) {
       S.active.nextPing = now + S.settings.sessionPing*MIN; save(); showPrompt('session');
     }
-  } else if (S.settings.checkins && now >= S.idle.pausedUntil && now >= S.idle.nextCheck) {
+  } else if (stateFresh && S.settings.checkins && now >= S.idle.pausedUntil && now >= S.idle.nextCheck) {
     S.idle.nextCheck = now + S.settings.idlePing*MIN; save(); showPrompt('idle');
   }
   // countdown timer finished?
@@ -1808,7 +1915,9 @@ renderAll();
   const qp = new URLSearchParams(location.search);
   const start = qp.get('start'), open = qp.get('open');
   if (start || open || qp.has('source')) history.replaceState(null, '', location.pathname);
-  if (start && !S.active && S.cats.some(c => c.id === start)) startSession(start, '');
+  // wait until this device has caught up, so the shortcut acts on current data
+  const whenFresh = (fn, tries = 0) => (stateFresh || tries > 40) ? fn() : setTimeout(() => whenFresh(fn, tries + 1), 250);
+  if (start && S.cats.some(c => c.id === start)) whenFresh(() => { if (!S.active) startSession(start, ''); });
   if (open === 'history') setTimeout(openHistory, 50);
 })();
 setInterval(tick, 1000);

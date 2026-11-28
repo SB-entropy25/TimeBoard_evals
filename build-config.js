@@ -9,8 +9,16 @@ const path = require('path');
 const out = path.join(__dirname, 'dist');
 fs.rmSync(out, { recursive: true, force: true });
 fs.mkdirSync(out);
-for (const f of ['index.html', 'manifest.webmanifest', 'sw.js']) fs.copyFileSync(path.join(__dirname, f), path.join(out, f));
+for (const f of ['manifest.webmanifest', 'sw.js']) fs.copyFileSync(path.join(__dirname, f), path.join(out, f));
 fs.cpSync(path.join(__dirname, 'icons'), path.join(out, 'icons'), { recursive: true });
+
+// Version stamp: open copies of the app compare themselves with version.json and reload when outdated.
+const build = (process.env.VERCEL_GIT_COMMIT_SHA || '').slice(0, 12) || String(Date.now());
+const html = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
+if (!html.includes("'__BUILD_ID__'")) { console.error('✖ index.html is missing the __BUILD_ID__ placeholder'); process.exit(1); }
+fs.writeFileSync(path.join(out, 'index.html'), html.replace("'__BUILD_ID__'", JSON.stringify(build)));
+fs.writeFileSync(path.join(out, 'version.json'), JSON.stringify({ build }) + '\n');
+console.log('✔ build ' + build);
 
 const url = (process.env.SUPABASE_URL || '').trim();
 const key = (process.env.SUPABASE_PUBLISHABLE_KEY || '').trim();
